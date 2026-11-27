@@ -47,15 +47,7 @@ import { storageSettings } from "./storage-settings.js";
 import { auditLogs } from "./audit-logs.js";
 import { leases as connectionLeases } from "./leases.js";
 import { capabilityBrowser } from "./capability-browser.js";
-import { translationSettings } from "./translation-settings.js";
 import { outboundSettings } from "./outbound-settings.js";
-import {
-  DEFAULT_TRANSLATION_CONFIG,
-  normalizeTranslationConfig,
-  applyTranslation,
-  disableTranslation,
-  preferredTranslationTarget,
-} from "./translation.js";
 import {
   initializeTheme,
   toggleTheme as theme,
@@ -65,8 +57,7 @@ let me,
   bootstrap,
   abort,
   refreshTimer,
-  selectionPage,
-  translationConfig = normalizeTranslationConfig(DEFAULT_TRANSLATION_CONFIG);
+  selectionPage;
 const nav = [
   ["dashboard", "Dashboard", "grid"],
   ["mcps", "MCP services", "server", true],
@@ -354,7 +345,6 @@ function shell() {
   const actions = topActions({
     me,
     isAdmin: admin(),
-    translationConfig,
     onRefresh: refresh,
     onLogout: async () => {
       await api("/auth/logout", { method: "POST" });
@@ -391,21 +381,8 @@ function shell() {
   syncNavigation();
   return main;
 }
-async function activateSessionPlugins() {
-  if (translationConfig.enabled) {
-    const applied = await applyTranslation(
-      translationConfig,
-      preferredTranslationTarget(translationConfig),
-    );
-    applied.warnings.forEach((message) => toast(message, "warning"));
-  }
-}
 async function openSession() {
-  translationConfig = normalizeTranslationConfig(
-    await api("/translation/settings"),
-  );
   await render();
-  run(activateSessionPlugins);
 }
 async function auth(register = false) {
   resetTableSelection();
@@ -2572,8 +2549,7 @@ async function settings(main, signal) {
   const original = await api("/settings", { signal });
   const fields = {},
     form = el("form", { class: "stack settings-form" }),
-    settingPanels = [],
-    translation = translationSettings(original.translation_config);
+    settingPanels = [];
   const hints = {
     cors_origins:
       "Enter one origin per line, e.g. https://app.example.com. The default * lets external web pages from any origin use an access token to reach MCP; specify origins to restrict access. This only applies to MCP calls and connection renewal; the admin console still allows same-origin access only.",
@@ -2780,7 +2756,6 @@ async function settings(main, signal) {
       scope.node,
     ),
   ]);
-  settingPanels.push(["translation", "Translation", translation.node]);
   settingPanels.push([
     "network",
     "Network and proxy",
@@ -2854,23 +2829,9 @@ async function settings(main, signal) {
       const s = scope.value();
       payload.anonymous_scope_mode = s.scope_mode;
       payload.anonymous_mcp_ids = s.mcp_ids;
-      payload.translation_config = translation.value();
       await api("/settings", { method: "PATCH", body: payload });
       bootstrap.title = payload.title;
-      const previousTranslation = translationConfig;
-      translationConfig = normalizeTranslationConfig(
-        payload.translation_config,
-      );
-      if (!translationConfig.enabled && previousTranslation.enabled)
-        await disableTranslation(previousTranslation);
       await refresh();
-      if (translationConfig.enabled) {
-        const applied = await applyTranslation(
-          translationConfig,
-          preferredTranslationTarget(translationConfig),
-        );
-        applied.warnings.forEach((message) => toast(message, "warning"));
-      }
       toast("Settings saved");
     } catch (x) {
       err.textContent = x.message;

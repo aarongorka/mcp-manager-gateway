@@ -16,7 +16,6 @@ from sqlalchemy import func, select
 from .catalog import web_authorizer
 from .database import ApiToken, SystemSetting, invalidate_setting_cache
 from .identity import admin_user, current_user, effective_mcp_ids
-from .translation import DEFAULT_TRANSLATION_CONFIG, normalize_translation_config
 
 router = APIRouter(prefix="/api/v1")
 USER = Depends(current_user)
@@ -42,7 +41,6 @@ DEFAULTS = {
     "audit_log_retention_days": 0,
     "cors_origins": ["*"],
     "allowed_hosts": ["*"],
-    "translation_config": DEFAULT_TRANSLATION_CONFIG,
 }
 FILTERS = {
     "q",
@@ -267,16 +265,6 @@ async def about(user=USER):
     return PROJECT
 
 
-@router.get("/translation/settings")
-async def translation_settings(request: Request, user=USER):
-    async with request.app.state.db.session() as s:
-        row = await s.get(SystemSetting, "translation_config")
-    try:
-        return normalize_translation_config(row.value if row else {})
-    except ValueError:
-        return normalize_translation_config({})
-
-
 def normalize_bridge_settings(values):
     # Compatibility with the former interval=0 switch. Do not normalize PATCH
     # input: new zero intervals must fail validation.
@@ -296,16 +284,7 @@ async def settings(request: Request, user=ADMIN) -> dict[str, Any]:
 async def update_settings(data: dict, request: Request, user=ADMIN):
     if set(data) - set(DEFAULTS):
         raise HTTPException(422, "Unknown system setting")
-    if "translation_config" in data:
-        try:
-            data["translation_config"] = normalize_translation_config(data["translation_config"])
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
     result = await settings(request, user) | data
-    try:
-        result["translation_config"] = normalize_translation_config(result["translation_config"])
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
     for key in (
         "registration_enabled",
         "token_auth_enabled",

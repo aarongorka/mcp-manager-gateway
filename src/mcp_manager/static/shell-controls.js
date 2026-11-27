@@ -1,9 +1,4 @@
 import { el, icon, button, toast, run, navigate } from "./core.js";
-import {
-  TRANSLATION_LANGUAGES,
-  applyTranslation,
-  preferredTranslationTarget,
-} from "./translation.js";
 
 const themePreference = () => localStorage.getItem("mcp-theme") || "system";
 
@@ -78,39 +73,6 @@ function themeMenu(onRefresh) {
     menu.append(item);
   }
   box.append(menu);
-  return box;
-}
-
-function languageMenu(config) {
-  const box = el(
-    "details",
-    { class: "action-menu" },
-    summary("globe", "Switch language"),
-  );
-  const selected = preferredTranslationTarget(config);
-  const input = el(
-    "select",
-    { "aria-label": "Target language" },
-    ...TRANSLATION_LANGUAGES.map(([value, label]) =>
-      el("option", { value }, label),
-    ),
-  );
-  input.value = selected;
-  input.onchange = () =>
-    run(async () => {
-      localStorage.setItem("mcp-translation-target", input.value);
-      const result = await applyTranslation(config, input.value);
-      result.warnings.forEach((message) => toast(message, "warning"));
-      box.open = false;
-    });
-  box.append(
-    el(
-      "div",
-      { class: "action-menu-panel language-menu" },
-      el("strong", {}, "Translate to"),
-      input,
-    ),
-  );
   return box;
 }
 
@@ -196,7 +158,6 @@ function coordinateMenus(actions) {
 export function topActions({
   me,
   isAdmin,
-  translationConfig,
   onLogout,
   onRefresh,
 }) {
@@ -204,7 +165,6 @@ export function topActions({
     el(
       "div",
       { class: "top-actions" },
-      translationConfig.enabled ? languageMenu(translationConfig) : null,
       themeMenu(onRefresh),
       accountMenu(me, isAdmin, onLogout),
     ),

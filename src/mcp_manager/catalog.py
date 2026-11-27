@@ -10,7 +10,7 @@ import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -566,21 +566,21 @@ class Catalog:
                 name=row.name,
             )
 
+        credentials: Any = self.credentials
         config = (
-            self.unseal(row.config)
-            if self.credentials is None
-            else await cast(Any, self.credentials).materialize(row, user_id)
+            self.unseal(row.config) if credentials is None else await credentials.materialize(row, user_id)
         )
         auth = config.get("auth", {})
         if auth.get("type") == "oauth" and self.oauth is not None:
             from .oauth import token_from_auth
 
             value, epoch = await self.oauth.credentials(row, user_id, with_epoch=True)
+            assert credentials is not None, "OAuth requires a credential store"
             async with self.db.locked() as session:
                 server = await session.get(McpServer, row.id)
                 owner = credential_owner(row.isolation, user_id)
-                payload = await cast(Any, self.credentials).load(row.id, owner, session=session)
-                config = await cast(Any, self.credentials).materialize(row, user_id, session=session)
+                payload = await credentials.load(row.id, owner, session=session)
+                config = await credentials.materialize(row, user_id, session=session)
                 if (
                     not server
                     or server.revision != row.revision
@@ -595,7 +595,7 @@ class Catalog:
 
                 # Freeze expanded destinations before a queued call can observe changed environment variables.
                 config = connection_config(config)
-                config_payload = await cast(Any, self.credentials).load(
+                config_payload = await credentials.load(
                     row.id, self.oauth.config_owner(row, user_id), session=session
                 )
                 registration = config_payload.get("oauth_registration", {})

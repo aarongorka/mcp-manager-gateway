@@ -40,7 +40,7 @@ async def test_audit_redacts_allowlists_and_bounds_details(tmp_path):
             {
                 "changes": {
                     "title": {"old": "Before", "new": "After"},
-                    "translation_config": {"old": {"api_key": "private"}, "new": {"password": "private"}},
+                    "cors_origins": {"old": {"api_key": "private"}, "new": {"password": "private"}},
                 },
                 "unregistered": "must disappear",
             },

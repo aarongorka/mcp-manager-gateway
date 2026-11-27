@@ -21,9 +21,8 @@ async def test_accepted_settings_urls_never_persist_query_credentials_in_audit(d
         "client%5Fsecret",
         "apiKey",
     ]:
-        config = (await web.get("/api/v1/settings")).json()["translation_config"]
-        config["custom_host"] = "https://example.test/?scope=visible&" + key + "=" + secret
-        response = await web.patch("/api/v1/settings", json={"translation_config": config})
+        title = "https://example.test/?scope=visible&" + key + "=" + secret
+        response = await web.patch("/api/v1/settings", json={"title": title[:128]})
         assert response.status_code == 200
         page = (await web.get("/api/v1/audit-logs?action=settings.update")).json()
         identity = page["items"][0]["event_id"]

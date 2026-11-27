@@ -1206,7 +1206,7 @@ html:has(body.dark) {
   }
 }
 
-/* Compact top-bar menus, update badges, and translation settings. */
+/* Compact top-bar menus, and update badges. */
 .action-menu {
   position: relative;
 }
@@ -1263,9 +1263,6 @@ html:has(body.dark) {
   background: var(--hover);
   color: var(--accent);
 }
-.language-menu select {
-  min-width: 220px;
-}
 .account-summary {
   display: grid;
   gap: 2px;
@@ -1283,15 +1280,6 @@ html:has(body.dark) {
   gap: 12px;
   flex-wrap: wrap;
 }
-.translation-settings textarea {
-  min-height: 100px;
-}
-.translation-custom {
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
-}
 @media (max-width: 720px) {
   .action-menu-panel {
     position: fixed;
@@ -1300,9 +1288,6 @@ html:has(body.dark) {
   }
   .top-actions {
     margin-left: auto;
-  }
-  .language-menu select {
-    min-width: min(250px, calc(100vw - 48px));
   }
 }
 

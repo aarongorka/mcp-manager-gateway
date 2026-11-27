@@ -25,7 +25,9 @@ repos:
     rev: 1.40.2
     hooks:
       - id: basedpyright
+        pass_filenames: false
   - repo: https://github.com/astral-sh/ty-pre-commit
     rev: v0.0.112
     hooks:
       - id: ty
+        pass_filenames: false
