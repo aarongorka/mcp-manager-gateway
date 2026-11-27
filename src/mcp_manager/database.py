@@ -1,4 +1,5 @@
 """Async database models and Alembic initialization."""
+
 import copy
 import time
 from contextlib import asynccontextmanager
@@ -124,10 +125,13 @@ class AuthSession(Base):
 
 
 class Database:
+    _setting_cache: dict[str, Any]
+
     def __init__(self, settings: Settings):
         self.settings = settings
         self.engine = create_async_engine(settings.database_url, **engine_options(settings))
         if self.engine.dialect.name == "sqlite":
+
             @event.listens_for(self.engine.sync_engine, "connect")
             def configure_sqlite(connection, record):
                 cursor = connection.cursor()
@@ -138,8 +142,9 @@ class Database:
                     cursor.execute("PRAGMA journal_mode=WAL")
                 cursor.execute("PRAGMA synchronous=FULL")
                 cursor.close()
+
         self.session = async_sessionmaker(self.engine, expire_on_commit=False)
-        self.derived = None
+        self.derived: Any = None
 
     async def initialize(self, *, allow_storage_migration=None, runtime_guard=None):
         from .storage_migration import initialize_storage
@@ -160,8 +165,9 @@ class Database:
             if self.engine.dialect.name == "sqlite":
                 await session.execute(text("BEGIN IMMEDIATE"))
             else:
-                await session.execute(select(SystemSetting).where(
-                    SystemSetting.key == "_identity_lock").with_for_update())
+                await session.execute(
+                    select(SystemSetting).where(SystemSetting.key == "_identity_lock").with_for_update()
+                )
             try:
                 yield session
                 await session.commit()

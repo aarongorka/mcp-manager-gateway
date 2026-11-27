@@ -1,4 +1,5 @@
 """Bounded, process-local snapshots of tool-embedded resources, isolated by session."""
+
 import copy
 import json
 import secrets
@@ -53,15 +54,22 @@ class EmbeddedResources:
                 skipped += 1
                 continue
             same = [uri for uri, item in self.items.items() if item["namespace"] == namespace]
-            while same and (len(same) >= self.max_session_items or
-                            sum(self.items[uri]["bytes"] for uri in same) + size > self.max_session_bytes):
+            while same and (
+                len(same) >= self.max_session_items
+                or sum(self.items[uri]["bytes"] for uri in same) + size > self.max_session_bytes
+            ):
                 self._remove(same.pop(0))
-            while self.items and (self.bytes + size > self.max_total_bytes or len(self.items) >= self.max_total_items):
+            while self.items and (
+                self.bytes + size > self.max_total_bytes or len(self.items) >= self.max_total_items
+            ):
                 self._remove(next(iter(self.items)))
             uri = "mcp-manager://" + scope.server_id + "/_embedded/" + secrets.token_urlsafe(24)
             self.items[uri] = {
-                "namespace": namespace, "scope": scope, "content": content,
-                "expires": time.monotonic() + self.ttl, "bytes": size,
+                "namespace": namespace,
+                "scope": scope,
+                "content": content,
+                "expires": time.monotonic() + self.ttl,
+                "bytes": size,
             }
             self.bytes += size
             retained.append(uri)
@@ -71,8 +79,11 @@ class EmbeddedResources:
         self.prune()
         if namespace is None:
             return []
-        return [(uri, item) for uri, item in self.items.items()
-                if item["namespace"] == namespace and scopes.get(item["scope"].server_id) == item["scope"]]
+        return [
+            (uri, item)
+            for uri, item in self.items.items()
+            if item["namespace"] == namespace and scopes.get(item["scope"].server_id) == item["scope"]
+        ]
 
     def read(self, namespace, scope, uri):
         self.prune()
@@ -82,8 +93,16 @@ class EmbeddedResources:
         return {"contents": [dict(copy.deepcopy(item["content"]), uri=uri)]}
 
     def summaries(self, namespace, scopes):
-        return [(item["scope"].server_id, {
-            "uri": uri, "name": item["content"]["uri"].rsplit("/", 1)[-1] or "embedded resource",
-            "mimeType": item["content"].get("mimeType", "application/octet-stream"),
-            "source_uri": item["content"]["uri"], "temporary": True,
-        }) for uri, item in reversed(self.visible(namespace, scopes))]
+        return [
+            (
+                item["scope"].server_id,
+                {
+                    "uri": uri,
+                    "name": item["content"]["uri"].rsplit("/", 1)[-1] or "embedded resource",
+                    "mimeType": item["content"].get("mimeType", "application/octet-stream"),
+                    "source_uri": item["content"]["uri"],
+                    "temporary": True,
+                },
+            )
+            for uri, item in reversed(self.visible(namespace, scopes))
+        ]

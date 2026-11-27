@@ -1,27 +1,32 @@
 """Single-process JSONL snapshots shared by cache and background-job storage."""
+
 import copy
 import json
 import logging
 import os
 import threading
 import time
+from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 
-def windows_retry(operation):
+def windows_retry[T](operation: Callable[[], T]) -> T:
     for attempt in range(6):
         try:
             return operation()
         except OSError as exc:
             if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 5:
                 raise
-            time.sleep(.01 * 2 ** attempt)
+            time.sleep(0.01 * 2**attempt)
+    raise AssertionError("unreachable: the final attempt re-raises")
 
 
 class JsonlStore:
     """Append updates, retain one current value per key, compact superseded rows."""
+
     def __init__(self, path, *, fail_closed=False):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +72,9 @@ class JsonlStore:
             os.fsync(stream.fileno())
 
     def set(self, key, value):
-        raw = (json.dumps({"key": key, "value": value}, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+        raw = (json.dumps({"key": key, "value": value}, ensure_ascii=False, default=str) + "\n").encode(
+            "utf-8"
+        )
         with self.lock:
             windows_retry(lambda: self._append(raw))
             self._apply(key, copy.deepcopy(value))
@@ -86,7 +93,12 @@ class JsonlStore:
                 with temp.open("wb") as stream:
                     # Replay already removes null tombstones; compaction writes only live values.
                     for key, value in self.items.items():
-                        stream.write((json.dumps({"key": key, "value": value}, ensure_ascii=False, default=str) + "\n").encode("utf-8"))
+                        stream.write(
+                            (
+                                json.dumps({"key": key, "value": value}, ensure_ascii=False, default=str)
+                                + "\n"
+                            ).encode("utf-8")
+                        )
                     stream.flush()
                     os.fsync(stream.fileno())
                 windows_retry(lambda: temp.replace(self.path))
@@ -101,7 +113,7 @@ class JsonlStore:
         with self.lock:
             return self.delete_keys({key for key in self.items if key.startswith(prefix)})
 
-    def delete_keys(self, keys: "set[str]"):
+    def delete_keys(self, keys: AbstractSet[str]):
         """Atomically remove exact keys and their history, preserving the old snapshot on failure."""
         with self.lock:
             previous = self.items
@@ -120,8 +132,9 @@ class JsonlStore:
             try:
                 key, value = convert(path, json.loads(path.read_text(encoding="utf-8")))
                 existing = self.get(key)
-                if existing is None or ("revision" in value and
-                                        existing.get("revision", -1) < value["revision"]):
+                if existing is None or (
+                    "revision" in value and existing.get("revision", -1) < value["revision"]
+                ):
                     self.set(key, value)
                 path.unlink()
             except (OSError, ValueError, KeyError, TypeError):

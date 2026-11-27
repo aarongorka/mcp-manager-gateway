@@ -1,4 +1,6 @@
 """OAuth registration settings, binding and public metadata without network I/O."""
+
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -9,7 +11,15 @@ from .runtime import GatewayError
 CLIENT_METADATA_PATH = "/oauth/client-metadata.json"
 DEFAULT_CALLBACK_PATH = "/api/v1/oauth/callback"
 CALLBACK_PATHS = (DEFAULT_CALLBACK_PATH, "/callback")
-TOKEN_FIELDS = {"access_token", "refresh_token", "expires_at", "expires_in", "granted_scope", "id_token", "token_type"}
+TOKEN_FIELDS = {
+    "access_token",
+    "refresh_token",
+    "expires_at",
+    "expires_in",
+    "granted_scope",
+    "id_token",
+    "token_type",
+}
 
 
 def local_host(host):
@@ -27,15 +37,18 @@ def oauth_url(value, *, public=False):
     if any(ord(char) <= 32 or ord(char) == 127 for char in value) or "\\" in value:
         raise ValueError("OAuth URL cannot contain whitespace, control characters or backslashes")
     parsed = urlsplit(value)
-    if (not parsed.hostname or parsed.username is not None or parsed.password is not None
-            or parsed.fragment or parsed.scheme not in {"https", "http"}):
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+        or parsed.scheme not in {"https", "http"}
+    ):
         raise ValueError("OAuth URL must be an absolute HTTP(S) URL without credentials or fragment")
     _ = parsed.port
     loopback = parsed.hostname.lower() == "localhost"
-    try:
+    with contextlib.suppress(ValueError):
         loopback = loopback or ipaddress.ip_address(parsed.hostname).is_loopback
-    except ValueError:
-        pass
     if parsed.scheme != "https" and not loopback:
         raise ValueError("OAuth requires HTTPS, except for local loopback addresses")
     if public and (parsed.scheme != "https" or local_host(parsed.hostname) or "." not in parsed.hostname):
@@ -67,10 +80,15 @@ def client_metadata(public_url):
     except (ValueError, TypeError) as exc:
         raise GatewayError("oauth_configuration_required", str(exc)) from None
     identity = public_url.rstrip("/") + CLIENT_METADATA_PATH
-    return {"client_id": identity, "client_name": "MCP Manager Gateway",
-            "redirect_uris": [callback_uri(public_url, {"callback_path": path}) for path in CALLBACK_PATHS],
-            "application_type": "web", "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"], "token_endpoint_auth_method": "none"}
+    return {
+        "client_id": identity,
+        "client_name": "MCP Manager Gateway",
+        "redirect_uris": [callback_uri(public_url, {"callback_path": path}) for path in CALLBACK_PATHS],
+        "application_type": "web",
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    }
 
 
 REGISTRATION_MODES = {"pre_registration", "prefer_cimd_fallback_dcr", "cimd_only", "dcr_only"}
@@ -93,8 +111,11 @@ def registration_policy(auth):
 
 def normalize_registration(auth):
     """Canonicalize explicit settings on save; keep historical token-only records valid."""
-    value = {key: item for key, item in auth.items()
-             if not key.startswith("cimd_verified") and key != "cimd_verification_error"}
+    value = {
+        key: item
+        for key, item in auth.items()
+        if not key.startswith("cimd_verified") and key != "cimd_verification_error"
+    }
     if value.get("auth_mode") is not None:
         value["auth_mode"] = registration_policy(value)
         value.pop("allow_dcr", None)
@@ -126,7 +147,9 @@ def registration_matches(registration, auth, resource, redirect_uri):
     if registration_policy(auth) == "dcr_only" and registration.get("mode") == "dcr":
         # Old forced DCR records used the auto+allow_dcr representation in fingerprints.
         legacy = auth | {"auth_mode": "auto", "allow_dcr": True}
-        return registration.get("config_fingerprint") == registration_fingerprint(legacy, resource, redirect_uri)
+        return registration.get("config_fingerprint") == registration_fingerprint(
+            legacy, resource, redirect_uri
+        )
     return False
 
 
@@ -138,7 +161,12 @@ def validate_oauth(auth, transport):
         for key in ("authorization_url", "token_url"):
             value = auth.get(key, "")
             parsed = urlsplit(value)
-            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+            ):
                 raise ValueError("OAuth " + key + " must be an HTTP(S) URL without credentials")
         return
     mode = registration_policy(auth)
@@ -156,9 +184,13 @@ def validate_oauth(auth, transport):
                 if len(json.dumps(draft, ensure_ascii=False, allow_nan=False).encode()) > MAX_BYTES:
                     raise ValueError("CIMD metadata exceeds 64 KiB")
                 redirects = draft.get("redirect_uris", []) if isinstance(draft, dict) else []
-                validate_cimd_metadata(draft, url, redirects[0] if isinstance(redirects, list) and redirects else "")
+                validate_cimd_metadata(
+                    draft, url, redirects[0] if isinstance(redirects, list) and redirects else ""
+                )
     if not isinstance(mode, str) or mode not in REGISTRATION_MODES:
-        raise ValueError("OAuth auth_mode must be pre_registration, prefer_cimd_fallback_dcr, cimd_only or dcr_only")
+        raise ValueError(
+            "OAuth auth_mode must be pre_registration, prefer_cimd_fallback_dcr, cimd_only or dcr_only"
+        )
     if mode != "pre_registration" and transport not in {"streamable-http", "http", "sse"}:
         raise ValueError("CIMD/DCR is supported only for remote HTTP/SSE MCP servers")
     if "allow_dcr" in auth and type(auth["allow_dcr"]) is not bool:
@@ -178,11 +210,17 @@ def validate_oauth(auth, transport):
     if "client_secret" in auth and not isinstance(auth["client_secret"], str):
         raise ValueError("OAuth Client Secret must be a string")
     method = auth.get("token_endpoint_auth_method")
-    if method is not None and (not isinstance(method, str) or method not in {"none", "client_secret_basic", "client_secret_post"}):
+    if method is not None and (
+        not isinstance(method, str) or method not in {"none", "client_secret_basic", "client_secret_post"}
+    ):
         raise ValueError("Unsupported OAuth token_endpoint_auth_method")
     if method == "none" and auth.get("client_secret"):
         raise ValueError("OAuth none authentication cannot send a Client Secret")
-    if mode == "pre_registration" and method in {"client_secret_basic", "client_secret_post"} and not auth.get("client_secret"):
+    if (
+        mode == "pre_registration"
+        and method in {"client_secret_basic", "client_secret_post"}
+        and not auth.get("client_secret")
+    ):
         raise ValueError("OAuth client_secret authentication requires a Client Secret")
     for key in ("authorization_url", "token_url", "registration_url", "issuer_url"):
         if auth.get(key):
@@ -190,7 +228,11 @@ def validate_oauth(auth, transport):
             if key == "issuer_url" and parsed.query:
                 raise ValueError("OAuth issuer URL cannot contain a query")
     scopes = auth.get("scopes", [])
-    if not isinstance(scopes, (list, str)) or isinstance(scopes, list) and not all(isinstance(x, str) for x in scopes):
+    if (
+        not isinstance(scopes, (list, str))
+        or isinstance(scopes, list)
+        and not all(isinstance(x, str) for x in scopes)
+    ):
         raise ValueError("OAuth scopes must be strings")
 
 
@@ -200,15 +242,24 @@ def comparable_settings(auth):
     if value.get("callback_path") == DEFAULT_CALLBACK_PATH:
         value.pop("callback_path")
     policy = registration_policy(value)
-    active_cimd = (policy in {"prefer_cimd_fallback_dcr", "cimd_only"}
-                   and value.get("cimd_metadata_source", "mmg") == "external")
+    active_cimd = (
+        policy in {"prefer_cimd_fallback_dcr", "cimd_only"}
+        and value.get("cimd_metadata_source", "mmg") == "external"
+    )
     for key in list(value):
-        if (key.startswith("cimd_verified") or key == "cimd_verification_error"
-                or key.startswith("cimd_") and not active_cimd):
+        if (
+            key.startswith("cimd_verified")
+            or key == "cimd_verification_error"
+            or key.startswith("cimd_")
+            and not active_cimd
+        ):
             value.pop(key)
     # Retain legacy fingerprint representations for equivalent manual/auto configurations.
-    value["auth_mode"] = {"pre_registration": "manual", "prefer_cimd_fallback_dcr": "auto",
-                          "cimd_only": "auto"}.get(policy, policy)
+    value["auth_mode"] = {
+        "pre_registration": "manual",
+        "prefer_cimd_fallback_dcr": "auto",
+        "cimd_only": "auto",
+    }.get(policy, policy)
     value.pop("allow_dcr", None)
     if policy == "prefer_cimd_fallback_dcr":
         value["allow_dcr"] = True
@@ -216,11 +267,22 @@ def comparable_settings(auth):
         value.setdefault("client_name", "Codex")
     if policy == "cimd_only":
         value.pop("client_name", None)
-    for key in ("client_secret", "client_name", "issuer_url", "registration_url", "authorization_url", "token_url", "scopes", "allow_dcr"):
+    for key in (
+        "client_secret",
+        "client_name",
+        "issuer_url",
+        "registration_url",
+        "authorization_url",
+        "token_url",
+        "scopes",
+        "allow_dcr",
+    ):
         if not value.get(key):
             value.pop(key, None)
     if isinstance(value.get("scopes"), str):
         value["scopes"] = value["scopes"].split()
     if value.get("auth_mode") == "manual":
-        value.setdefault("token_endpoint_auth_method", "client_secret_post" if value.get("client_secret") else "none")
+        value.setdefault(
+            "token_endpoint_auth_method", "client_secret_post" if value.get("client_secret") else "none"
+        )
     return value

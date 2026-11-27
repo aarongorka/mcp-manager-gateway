@@ -1,4 +1,5 @@
 """Daily source identities, rewrite fencing and same-host writer ownership."""
+
 from __future__ import annotations
 
 import hashlib

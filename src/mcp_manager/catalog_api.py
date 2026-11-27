@@ -1,4 +1,5 @@
 """Web catalog administration; every operation uses the shared runtime."""
+
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -31,13 +32,18 @@ def lightweight_status(cat, row, user_id):
     cache = cat.cached_view(row, user_id)
     if cache["runtime_status"] == "failed":
         return "failed"
-    instances = [value for value in cat.runtime.status(user_id=user_id if row.isolation == "user" else None)
-                 if value["server_id"] == row.id]
+    instances = [
+        value
+        for value in cat.runtime.status(user_id=user_id if row.isolation == "user" else None)
+        if value["server_id"] == row.id
+    ]
     if any(value["in_flight"] for value in instances):
         return "running"
     if any(value["phase"] == "ready" for value in instances):
         return "ready"
-    saved = cat._cache_failures.get(cat.cache_key(row, user_id)) or cat.cache_store.items.get(cat.cache_key(row, user_id))
+    saved = cat._cache_failures.get(cat.cache_key(row, user_id)) or cat.cache_store.items.get(
+        cat.cache_key(row, user_id)
+    )
     data = saved["data"] if saved and saved["revision"] == row.revision else {}
     return "failed" if data.get("runtime_status") == "failed" else "stopped"
 
@@ -48,27 +54,57 @@ def lightweight_public(cat, row, user_id):
     key = cat.cache_key(row, user_id)
     saved = cat._cache_failures.get(key) or cat.cache_store.items.get(key)
     cache = saved["data"] if saved and saved["revision"] == row.revision else {}
-    item = {field: getattr(row, field) for field in (
-        "id", "slug", "name", "description", "tags", "transport", "mode", "isolation", "revision", "created_at"
-    )}
+    item = {
+        field: getattr(row, field)
+        for field in (
+            "id",
+            "slug",
+            "name",
+            "description",
+            "tags",
+            "transport",
+            "mode",
+            "isolation",
+            "revision",
+            "created_at",
+        )
+    }
     item.update(
-        auth_type=row.auth_type or "unknown", config_isolation=row.config_isolation,
+        auth_type=row.auth_type or "unknown",
+        config_isolation=row.config_isolation,
         metadata_indexing_needed=row.auth_type is None,
-        status=lightweight_status(cat, row, user_id), tool_count=len(cache.get("tools", [])),
-        cache_at=cache.get("cache_at"), cache_status=cache.get("cache_status", "empty"),
-        cache_error=cache.get("cache_error"), cache_error_code=cache.get("cache_error_code"),
-        cache_attempt_at=cache.get("cache_attempt_at"), auto_disabled=cache.get("auto_disabled", False),
+        status=lightweight_status(cat, row, user_id),
+        tool_count=len(cache.get("tools", [])),
+        cache_at=cache.get("cache_at"),
+        cache_status=cache.get("cache_status", "empty"),
+        cache_error=cache.get("cache_error"),
+        cache_error_code=cache.get("cache_error_code"),
+        cache_attempt_at=cache.get("cache_attempt_at"),
+        auto_disabled=cache.get("auto_disabled", False),
     )
-    item.update({field: cache.get(field, default) for field, default in FAILURE_DEFAULTS.items()
-                 if field != "failed_gateway_names"})
+    item.update(
+        {
+            field: cache.get(field, default)
+            for field, default in FAILURE_DEFAULTS.items()
+            if field != "failed_gateway_names"
+        }
+    )
     item["failure_scope"] = "user" if row.isolation == "user" else "global"
     return item
 
 
 @router.get("/mcps")
-async def listing(request: Request, q: str = "", page: int = 1, page_size: int = 20,
-                  mode: str = "", transport: str = "", status: str = "",
-                  enabled_only: bool = False, user=USER):
+async def listing(
+    request: Request,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 20,
+    mode: str = "",
+    transport: str = "",
+    status: str = "",
+    enabled_only: bool = False,
+    user=USER,
+):
     from sqlalchemy import Text, cast, func, or_, select
     from sqlalchemy.orm import load_only
 
@@ -89,16 +125,37 @@ async def listing(request: Request, q: str = "", page: int = 1, page_size: int =
         filters.append(McpServer.transport == transport)
     if q:
         pattern = "%" + q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        filters.append(or_(*[func.lower(field).like(pattern, escape="\\") for field in (
-            McpServer.name, McpServer.description, cast(McpServer.tags, Text)
-        )]))
+        filters.append(
+            or_(
+                *[
+                    func.lower(field).like(pattern, escape="\\")
+                    for field in (McpServer.name, McpServer.description, cast(McpServer.tags, Text))
+                ]
+            )
+        )
     # Never fetch/decrypt full configurations merely to render a service option or list.
-    fields = [getattr(McpServer, name) for name in (
-        "id", "slug", "name", "description", "tags", "transport", "mode", "isolation", "revision",
-        "created_at", "auth_type", "config_isolation"
-    )]
-    statement = select(McpServer).options(load_only(*fields)).where(*filters).order_by(
-        McpServer.created_at.desc(), McpServer.id
+    fields = [
+        getattr(McpServer, name)
+        for name in (
+            "id",
+            "slug",
+            "name",
+            "description",
+            "tags",
+            "transport",
+            "mode",
+            "isolation",
+            "revision",
+            "created_at",
+            "auth_type",
+            "config_isolation",
+        )
+    ]
+    statement = (
+        select(McpServer)
+        .options(load_only(*fields))
+        .where(*filters)
+        .order_by(McpServer.created_at.desc(), McpServer.id)
     )
     async with cat.db.session() as session:
         if status:
@@ -111,8 +168,9 @@ async def listing(request: Request, q: str = "", page: int = 1, page_size: int =
         rows = list((await session.scalars(statement.offset((page - 1) * page_size).limit(page_size))).all())
     scopes = await cat.index_scopes(rows, actor.id)
     summaries = await cat.index.get_summaries(scopes.values())
-    credentials = (await cat.credentials.configuration_summaries(rows, actor.id)
-                   if actor.role == "admin" else {})
+    credentials = (
+        await cat.credentials.configuration_summaries(rows, actor.id) if actor.role == "admin" else {}
+    )
     items = []
     for row in rows:
         item = lightweight_public(cat, row, actor.id)
@@ -123,12 +181,21 @@ async def listing(request: Request, q: str = "", page: int = 1, page_size: int =
         items.append(item)
     from .http_budget import ensure_json_budget
 
-    result = {"items": items, "total": total, "page": page, "page_size": page_size,
-              "total_pages": (total + page_size - 1) // page_size}
+    result = {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": (total + page_size - 1) // page_size,
+    }
     await ensure_json_budget(result)
     fresh = await web_authorizer(request, require_admin=False)()
-    if ((actor.id, actor.role, actor.scope_mode, sorted(actor.mcp_ids))
-            != (fresh.id, fresh.role, fresh.scope_mode, sorted(fresh.mcp_ids))):
+    if (actor.id, actor.role, actor.scope_mode, sorted(actor.mcp_ids)) != (
+        fresh.id,
+        fresh.role,
+        fresh.scope_mode,
+        sorted(fresh.mcp_ids),
+    ):
         raise GatewayError("permission_revoked", "MCP permissions changed during service query")
     if await cat.index_scopes(rows, fresh.id) != scopes:
         raise GatewayError("credential_changed", "MCP credential scope changed during service query")
@@ -165,14 +232,14 @@ async def import_deduplicate(data: dict, request: Request, response: Response, u
     cat = request.app.state.catalog
     existing = []
     for row in await cat.rows():
-        existing.append({
-            "name": row.name,
-            "transport": row.transport,
-            "isolation": row.isolation,
-            "config": await cat.credentials.materialize(
-                row, user.id, require=False
-            ),
-        })
+        existing.append(
+            {
+                "name": row.name,
+                "transport": row.transport,
+                "isolation": row.isolation,
+                "config": await cat.credentials.materialize(row, user.id, require=False),
+            }
+        )
     kept, duplicates = deduplicate(parsed["items"], existing)
     return {"items": kept, "duplicates": duplicates, "errors": parsed["errors"]}
 
@@ -210,11 +277,14 @@ async def import_mcps(data: dict, request: Request, user=ADMIN):
             parsed["errors"].append({"name": item.get("name", ""), "error": str(exc)})
     result = {"results": results, "errors": parsed["errors"]}
     if data.get("refresh") is True and refresh_ids:
+
         async def refresh_imported(server_id):
             actor = await web_authorizer(request)()
             return await cat.refresh_index(server_id, actor.id, authorize=web_authorizer(request))
+
         result["refresh_job"] = await request.app.state.jobs.submit(
-            "mcp.import.refresh", refresh_ids, refresh_imported, user.id)
+            "mcp.import.refresh", refresh_ids, refresh_imported, user.id
+        )
     return result
 
 
@@ -233,8 +303,9 @@ async def export_mcps(data: dict, request: Request, user=ADMIN):
         if data.get("include_secrets", False):
             config = await cat.credentials.materialize(row, user.id, require=False)
         result[row.slug] = export_entry(public, config)
-    await request.app.state.logs.audit("mcp.export", user.id,
-                                       {"count": len(result), "include_secrets": data.get("include_secrets", False)})
+    await request.app.state.logs.audit(
+        "mcp.export", user.id, {"count": len(result), "include_secrets": data.get("include_secrets", False)}
+    )
     return {"mcpServers": result}
 
 
@@ -261,18 +332,12 @@ async def diagnose(data: dict, request: Request, user=ADMIN):
     if server_id:
         row = await cat.get(server_id)
         if data.get("revision") != row.revision:
-            raise HTTPException(
-                409, "MCP configuration changed; reload before diagnosis"
-            )
-        saved = await cat.credentials.materialize(
-            row, user.id, require=False
-        )
+            raise HTTPException(409, "MCP configuration changed; reload before diagnosis")
+        saved = await cat.credentials.materialize(row, user.id, require=False)
         secrets.extend(diagnostic_secrets(saved))
         config = restore(config, saved)
         if has_redacted(config):
-            raise GatewayError(
-                "auth_required", "Saved credential is unavailable"
-            )
+            raise GatewayError("auth_required", "Saved credential is unavailable")
     validate_service_config(transport, isolation, config)
     runtime = request.app.state.runtime
     lease = runtime.create_lease(user.id, "diagnostic", kind="maintenance")
@@ -318,6 +383,7 @@ async def batch(data: dict, request: Request, user=ADMIN):
     ids = list(dict.fromkeys(data.get("ids", [])))
     if not 1 <= len(ids) <= 500:
         raise HTTPException(422, "Select between 1 and 500 MCPs")
+
     async def operation(server_id):
         actor = await web_authorizer(request)()
         if action == "delete":
@@ -328,19 +394,25 @@ async def batch(data: dict, request: Request, user=ADMIN):
             return await start(server_id, request, actor)
         if action == "stop":
             return await stop(server_id, request, actor)
-        row = await cat.update(server_id, {"mode": {"enable": "eager", "disable": "disabled", "lazy": "lazy"}[action]},
-                               authorize=web_authorizer(request), user_id=user.id)
+        row = await cat.update(
+            server_id,
+            {"mode": {"enable": "eager", "disable": "disabled", "lazy": "lazy"}[action]},
+            authorize=web_authorizer(request),
+            user_id=user.id,
+        )
         result = cat.public(row, user_id=user.id)
         if action in {"enable", "lazy"} and result["cache_status"] in {"error", "auth_required"}:
-            raise GatewayError(result["cache_error_code"] or "discovery_failed",
-                               result["cache_error"] or "MCP discovery failed")
+            raise GatewayError(
+                result["cache_error_code"] or "discovery_failed",
+                result["cache_error"] or "MCP discovery failed",
+            )
         return result
+
     return await request.app.state.jobs.submit("mcp." + action, ids, operation, user.id)
 
 
 @router.get("/mcps/{server_id}")
-async def detail(server_id: str, request: Request, response: Response,
-                 reveal: bool = False, user=USER):
+async def detail(server_id: str, request: Request, response: Response, reveal: bool = False, user=USER):
     row = await permitted(request, server_id, user)
     cat = request.app.state.catalog
     if user.role == "admin":
@@ -353,7 +425,9 @@ async def detail(server_id: str, request: Request, response: Response,
 
 @router.patch("/mcps/{server_id}")
 async def update(server_id: str, data: dict, request: Request, user=ADMIN):
-    row = await request.app.state.catalog.update(server_id, data, authorize=web_authorizer(request), user_id=user.id)
+    row = await request.app.state.catalog.update(
+        server_id, data, authorize=web_authorizer(request), user_id=user.id
+    )
     return await request.app.state.catalog.detail(row, user.id)
 
 
@@ -375,9 +449,7 @@ async def duplicate(server_id: str, request: Request, user=ADMIN):
         config=await cat.credentials.materialize(row, user.id, require=False),
         mode="lazy",
     )
-    copied = await cat.create(
-        values, authorize=web_authorizer(request), user_id=user.id
-    )
+    copied = await cat.create(values, authorize=web_authorizer(request), user_id=user.id)
     return await cat.detail(copied, user.id)
 
 
@@ -392,17 +464,30 @@ async def indexed_permission(request, server_id, *, configuration=False):
         row = await cat.get(server_id)
     else:
         async with cat.db.session() as session:
-            row = await session.get(McpServer, server_id, options=[load_only(
-                McpServer.id, McpServer.slug, McpServer.revision, McpServer.isolation, McpServer.mode
-            )])
+            row = await session.get(
+                McpServer,
+                server_id,
+                options=[
+                    load_only(
+                        McpServer.id, McpServer.slug, McpServer.revision, McpServer.isolation, McpServer.mode
+                    )
+                ],
+            )
         if not row:
             raise HTTPException(404, "MCP not found")
     return actor, row
 
 
 @router.get("/mcps/{server_id}/capabilities")
-async def capabilities(server_id: str, request: Request, kind: str = "tools", q: str = "",
-                       cursor: str | None = None, limit: int = 50, user=USER):
+async def capabilities(
+    server_id: str,
+    request: Request,
+    kind: str = "tools",
+    q: str = "",
+    cursor: str | None = None,
+    limit: int = 50,
+    user=USER,
+):
     actor, row = await indexed_permission(request, server_id)
     cat = request.app.state.catalog
     scope = await cat.index_scope(row, actor.id)
@@ -413,11 +498,18 @@ async def capabilities(server_id: str, request: Request, kind: str = "tools", q:
     if ((await cat.index.get_summary(scope))["generation"] or "") != page.generation:
         raise GatewayError("revision_changed", "MCP catalog changed during capability query")
     legacy = cat.cached_view(row, actor.id) if not page.generation else {}
-    return {"items": page.items, "total": page.total, "next_cursor": page.next_cursor,
-            "generation": page.generation,
-            **{key: value for key, value in (await cat.index.get_summaries([scope])).get(row.id, {}).items()
-               if key in {"cache_status", "cache_error", "cache_error_code", "last_refresh_failure_at"}},
-            "refresh_required": not page.generation and legacy.get("cache_status") == "ready"}
+    return {
+        "items": page.items,
+        "total": page.total,
+        "next_cursor": page.next_cursor,
+        "generation": page.generation,
+        **{
+            key: value
+            for key, value in (await cat.index.get_summaries([scope])).get(row.id, {}).items()
+            if key in {"cache_status", "cache_error", "cache_error_code", "last_refresh_failure_at"}
+        },
+        "refresh_required": not page.generation and legacy.get("cache_status") == "ready",
+    }
 
 
 @router.get("/mcps/{server_id}/capabilities/{kind}/{name:path}")
@@ -499,8 +591,15 @@ async def test_tool(server_id: str, data: dict, request: Request, user=ADMIN):
     row = await state.catalog.get(server_id)
     lease = state.runtime.create_lease(user.id, "test", kind="maintenance")
     try:
-        return await state.catalog.call(row, lease, data["tool"], data.get("arguments", {}),
-                                        user=user, authorize=web_authorizer(request), source="test")
+        return await state.catalog.call(
+            row,
+            lease,
+            data["tool"],
+            data.get("arguments", {}),
+            user=user,
+            authorize=web_authorizer(request),
+            source="test",
+        )
     finally:
         await state.runtime.release(lease.id)
 
@@ -537,6 +636,8 @@ async def test_all(server_id: str, request: Request, user=ADMIN):
     await request.app.state.catalog.get(server_id)
     cases = await get_setting(request.app.state.db, "tests:" + server_id, [])
     cases = [c for c in cases if c.get("enabled", True)]
+
     async def operation(case):
         return await test_tool(server_id, case, request, user)
+
     return await request.app.state.jobs.submit("mcp.test", cases, operation, user.id)

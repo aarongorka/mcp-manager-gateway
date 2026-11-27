@@ -1,8 +1,10 @@
 """Bounded OpenAI-compatible embedding client with a scoped persistent cache."""
+
 import asyncio
 import hashlib
 import json
 import math
+from typing import Any, cast
 from urllib.parse import urlsplit, urlunsplit
 from weakref import WeakValueDictionary
 
@@ -86,15 +88,23 @@ def _validated_vectors(payload, count: int) -> list[list[float]]:
     data = payload["data"]
     if len(data) != count:
         raise _EmbeddingError("invalid_response")
-    ordered = [None] * count
+    ordered: list[list[float] | None] = [None] * count
     dimension = None
     for item in data:
-        if (not isinstance(item, dict) or not isinstance(item.get("index"), int)
-                or isinstance(item.get("index"), bool)):
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("index"), int)
+            or isinstance(item.get("index"), bool)
+        ):
             raise _EmbeddingError("invalid_response")
         position = item["index"]
         vector = item.get("embedding")
-        if not 0 <= position < count or ordered[position] is not None or not isinstance(vector, list) or not vector:
+        if (
+            not 0 <= position < count
+            or ordered[position] is not None
+            or not isinstance(vector, list)
+            or not vector
+        ):
             raise _EmbeddingError("invalid_response")
         if not all(_number(value) for value in vector):
             raise _EmbeddingError("invalid_response")
@@ -108,7 +118,7 @@ def _validated_vectors(payload, count: int) -> list[list[float]]:
         ordered[position] = normalized
     if any(vector is None for vector in ordered):
         raise _EmbeddingError("invalid_response")
-    return ordered
+    return cast(list[list[float]], ordered)
 
 
 def _valid_cached(value):
@@ -156,8 +166,9 @@ class EmbeddingIndex:
             json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()
         ).hexdigest()
 
-    async def _post(self, endpoint: str, model: str, api_key: str, timeout: float,
-                    inputs: list[str]) -> list[list[float]]:
+    async def _post(
+        self, endpoint: str, model: str, api_key: str, timeout: float, inputs: list[str]
+    ) -> list[list[float]]:
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = "Bearer " + api_key
@@ -170,11 +181,16 @@ class EmbeddingIndex:
                     verify=True,
                     timeout=httpx.Timeout(timeout),
                 ) as client,
-                client.stream("POST", endpoint, headers=headers, json={
-                    "model": model,
-                    "input": inputs,
-                    "encoding_format": "float",
-                }) as response,
+                client.stream(
+                    "POST",
+                    endpoint,
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "input": inputs,
+                        "encoding_format": "float",
+                    },
+                ) as response,
             ):
                 if response.status_code < 200 or response.status_code >= 300:
                     raise _EmbeddingError("upstream_error")
@@ -204,15 +220,18 @@ class EmbeddingIndex:
             raise _EmbeddingError("invalid_response") from None
         return _validated_vectors(payload, len(inputs))
 
-    async def _embed(self, endpoint: str, model: str, api_key: str, timeout: float,
-                     inputs: list[str], *, authorize=None) -> list[list[float]]:
+    async def _embed(
+        self, endpoint: str, model: str, api_key: str, timeout: float, inputs: list[str], *, authorize=None
+    ) -> list[list[float]]:
         results = []
         batch = []
         batch_chars = 0
         try:
             async with asyncio.timeout(timeout):
                 for value in inputs:
-                    if batch and (len(batch) >= MAX_BATCH_INPUTS or batch_chars + len(value) > MAX_BATCH_CHARS):
+                    if batch and (
+                        len(batch) >= MAX_BATCH_INPUTS or batch_chars + len(value) > MAX_BATCH_CHARS
+                    ):
                         if authorize:
                             await authorize()
                         results.extend(await self._post(endpoint, model, api_key, timeout, batch))
@@ -227,8 +246,9 @@ class EmbeddingIndex:
             raise _EmbeddingError("timeout") from None
         return results
 
-    async def scores(self, scope: str, documents: list[dict], query: str,
-                     config: dict, *, authorize=None) -> tuple[dict[str, float], dict]:
+    async def scores(
+        self, scope: str, documents: list[dict], query: str, config: dict, *, authorize=None
+    ) -> tuple[dict[str, float], dict]:
         if not isinstance(config, dict) or config.get("enabled") is not True:
             return {}, {"mode": "keyword", "semantic_status": "disabled"}
         try:
@@ -259,15 +279,23 @@ class EmbeddingIndex:
                     truncated += 1
                 prepared.append((item["id"], text, content_hash))
                 capability = item.get("cache_capability")
-                if isinstance(capability, list) and len(capability) == 4 and all(isinstance(v, str) for v in capability):
+                if (
+                    isinstance(capability, list)
+                    and len(capability) == 4
+                    and all(isinstance(v, str) for v in capability)
+                ):
                     cache_capabilities[item["id"]] = capability
                 reference = item.get("cache_ref")
-                if (isinstance(reference, (list, tuple)) and len(reference) == 2
-                        and isinstance(reference[0], str) and type(reference[1]) is int):
+                if (
+                    isinstance(reference, (list, tuple))
+                    and len(reference) == 2
+                    and isinstance(reference[0], str)
+                    and type(reference[1]) is int
+                ):
                     cache_refs[item["id"]] = list(reference)
 
             query_text = query[:MAX_TEXT_CHARS]
-            metadata = {"mode": "hybrid", "semantic_status": "ready"}
+            metadata: dict[str, Any] = {"mode": "hybrid", "semantic_status": "ready"}
             if truncated:
                 metadata["truncated_documents"] = truncated
             if len(query) > MAX_TEXT_CHARS:
@@ -287,14 +315,19 @@ class EmbeddingIndex:
 
                     # Empty document id is reserved for query vectors (document ids are nonempty).
                     # Reuse the same query vector so provider numerical jitter cannot invalidate pagination.
-                    query_key = self._cache_key(endpoint, model, scope, "", hashlib.sha256(query.encode()).hexdigest())
+                    query_key = self._cache_key(
+                        endpoint, model, scope, "", hashlib.sha256(query.encode()).hexdigest()
+                    )
                     query_vector = _valid_cached(self.store.get(query_key))
                     if query_vector is None:
                         missing.insert(0, ("", query_text, query_key))
                     else:
                         vectors[""] = query_vector
                     embedded = await self._embed(
-                        endpoint, model, api_key, timeout,
+                        endpoint,
+                        model,
+                        api_key,
+                        timeout,
                         [text for _document_id, text, _key in missing],
                         authorize=authorize,
                     )
@@ -304,15 +337,20 @@ class EmbeddingIndex:
                     for (document_id, _text, key), vector in zip(missing, embedded, strict=True):
                         vectors[document_id] = vector
                         try:
-                            await run_blocking(self.store.set, key, {
-                                "vector": vector, "cache_version": 2,
-                                "capability": cache_capabilities.get(document_id),
-                                "content_hash": hashes.get(document_id),
-                                "model_hash": self._model_hash(endpoint, model),
-                                "references": [cache_refs[document_id]] if document_id in cache_refs else (
-                                    [list(ref) for ref in query_refs] if not document_id else []
-                                ),
-                            })
+                            await run_blocking(
+                                self.store.set,
+                                key,
+                                {
+                                    "vector": vector,
+                                    "cache_version": 2,
+                                    "capability": cache_capabilities.get(document_id),
+                                    "content_hash": hashes.get(document_id),
+                                    "model_hash": self._model_hash(endpoint, model),
+                                    "references": [cache_refs[document_id]]
+                                    if document_id in cache_refs
+                                    else ([list(ref) for ref in query_refs] if not document_id else []),
+                                },
+                            )
                         except OSError:
                             cache_failed = True
                     if cache_failed:
@@ -336,9 +374,7 @@ class EmbeddingIndex:
 
     @staticmethod
     def _model_hash(endpoint: str, model: str) -> str:
-        return hashlib.sha256(
-            json.dumps([endpoint, model], separators=(",", ":")).encode()
-        ).hexdigest()
+        return hashlib.sha256(json.dumps([endpoint, model], separators=(",", ":")).encode()).hexdigest()
 
     @staticmethod
     def candidate_key(candidate) -> str:
@@ -349,21 +385,19 @@ class EmbeddingIndex:
         if isinstance(scope, CatalogScope):
             return {scope.server_id: scope}
         if isinstance(scope, dict) and all(
-            isinstance(key, str) and isinstance(value, CatalogScope)
-            for key, value in scope.items()
+            isinstance(key, str) and isinstance(value, CatalogScope) for key, value in scope.items()
         ):
             return scope
         raise _EmbeddingError("invalid_input")
 
     async def _validate_generations(self, scopes, generation_ids):
+        assert self.db is not None  # callers reject a missing derived database first
         async with self.db.session() as session:
             generations = {
                 row.id: row
                 for row in (
                     await session.scalars(
-                        select(CatalogGeneration).where(
-                            CatalogGeneration.id.in_(generation_ids)
-                        )
+                        select(CatalogGeneration).where(CatalogGeneration.id.in_(generation_ids))
                     )
                 ).all()
             }
@@ -375,11 +409,7 @@ class EmbeddingIndex:
                 if scope is None or generation_scope(generation) != scope:
                     raise GatewayError("unauthorized", "Semantic catalog scope is no longer authorized")
                 head = await session.get(CatalogHead, scope_key(scope))
-                if (
-                    head is None
-                    or head.generation_id != generation_id
-                    or head.status != "ready"
-                ):
+                if head is None or head.generation_id != generation_id or head.status != "ready":
                     raise GatewayError("catalog_changed", "Catalog changed during semantic retrieval")
 
     async def build_generation_vectors(self, scope, generation: str, config: dict) -> dict:
@@ -427,16 +457,25 @@ class EmbeddingIndex:
                 if not rows:
                     break
                 for offset in range(0, len(rows), MAX_BATCH_INPUTS):
-                    batch = rows[offset:offset + MAX_BATCH_INPUTS]
+                    batch = rows[offset : offset + MAX_BATCH_INPUTS]
                     texts = [
-                        (row.search_text if row.kind == "tools" else " ".join(
-                            row.summary.get(key, "") for key in ("name", "title", "description")
-                            if isinstance(row.summary.get(key), str)
-                        ))[:MAX_TEXT_CHARS] for row in batch
+                        (
+                            row.search_text
+                            if row.kind == "tools"
+                            else " ".join(
+                                row.summary.get(key, "")
+                                for key in ("name", "title", "description")
+                                if isinstance(row.summary.get(key), str)
+                            )
+                        )[:MAX_TEXT_CHARS]
+                        for row in batch
                     ]
                     from .catalog_sql_budget import check_sql_budget
+
                     async with self.db.session() as budget_session:
-                        await check_sql_budget(budget_session, len(batch) * (512 + len(scope.owner.encode())) + 192)
+                        await check_sql_budget(
+                            budget_session, len(batch) * (512 + len(scope.owner.encode())) + 192
+                        )
                     vectors = await self._embed(
                         endpoint,
                         model,
@@ -474,7 +513,9 @@ class EmbeddingIndex:
                                 pending.append((index, entry, vector))
                         if not pending:
                             continue
-                        await check_sql_budget(session, len(pending) * (512 + len(scope.owner.encode())) + 192)
+                        await check_sql_budget(
+                            session, len(pending) * (512 + len(scope.owner.encode())) + 192
+                        )
                         if await session.get(ArtifactObject, ref.id) is None:
                             session.add(
                                 ArtifactObject(
@@ -492,9 +533,7 @@ class EmbeddingIndex:
                                     model_hash=model_hash,
                                     scope_key=scope_key(scope),
                                     owner=scope.owner,
-                                    content_hash=hashlib.sha256(
-                                        entry.search_text.encode()
-                                    ).hexdigest(),
+                                    content_hash=hashlib.sha256(entry.search_text.encode()).hexdigest(),
                                     artifact_id=ref.id,
                                     artifact_bytes=ref.size_bytes,
                                     vector_index=index,
@@ -603,8 +642,7 @@ class EmbeddingIndex:
                         or vector.generation_id != candidate.generation_id
                         or vector.scope_key != scope_key(expected_scope)
                         or vector.owner != expected_scope.owner
-                        or vector.content_hash
-                        != hashlib.sha256(candidate.search_text.encode()).hexdigest()
+                        or vector.content_hash != hashlib.sha256(candidate.search_text.encode()).hexdigest()
                     ):
                         raise _EmbeddingError("cold_index")
                 artifacts = {}
@@ -636,10 +674,7 @@ class EmbeddingIndex:
                     metadata_row = by_entry[candidate.id]
                     payload = artifacts[metadata_row.artifact_id]
                     vectors = payload.get("vectors") if isinstance(payload, dict) else None
-                    if (
-                        not isinstance(vectors, list)
-                        or not 0 <= metadata_row.vector_index < len(vectors)
-                    ):
+                    if not isinstance(vectors, list) or not 0 <= metadata_row.vector_index < len(vectors):
                         raise _EmbeddingError("invalid_response")
                     score = _cosine(query_vector, vectors[metadata_row.vector_index])
                     if score >= minimum:
@@ -703,70 +738,138 @@ async def prune_stale_vectors(state, *, batch_limit=250, server_id=None, startup
             pass  # An invalid setting is not authority to remove a previous model.
     disabled = exists().where(
         CatalogGeneration.id == EmbeddingVector.generation_id,
-        CatalogServer.id == CatalogGeneration.server_id, CatalogServer.mode == "disabled",
+        CatalogServer.id == CatalogGeneration.server_id,
+        CatalogServer.mode == "disabled",
     )
     failed = exists().where(
-        CatalogHead.scope_key == EmbeddingVector.scope_key, CatalogHead.status != "ready",
+        CatalogHead.scope_key == EmbeddingVector.scope_key,
+        CatalogHead.status != "ready",
     )
     referenced = exists().where(
         CatalogEntry.id == EmbeddingVector.entry_id,
         CatalogEntry.generation_id == EmbeddingVector.generation_id,
-        or_(CatalogHead.generation_id == CatalogEntry.generation_id,
-            CatalogHead.refresh_id == CatalogEntry.generation_id),
+        or_(
+            CatalogHead.generation_id == CatalogEntry.generation_id,
+            CatalogHead.refresh_id == CatalogEntry.generation_id,
+        ),
     )
-    retired = exists().where(CatalogHead.scope_key == EmbeddingVector.scope_key,
-                               CatalogHead.generation_id.is_(None), CatalogHead.refresh_id.is_(None))
-    stale = or_(retired, and_(~disabled, ~failed, or_(~referenced, EmbeddingVector.model_hash != model_hash)
-                 if model_hash else ~referenced))
+    retired = exists().where(
+        CatalogHead.scope_key == EmbeddingVector.scope_key,
+        CatalogHead.generation_id.is_(None),
+        CatalogHead.refresh_id.is_(None),
+    )
+    stale = or_(
+        retired,
+        and_(
+            ~disabled,
+            ~failed,
+            or_(~referenced, EmbeddingVector.model_hash != model_hash) if model_hash else ~referenced,
+        ),
+    )
     if server_id is not None:
-        stale = and_(stale, exists().where(
-            CatalogGeneration.id == EmbeddingVector.generation_id,
-            CatalogGeneration.server_id == server_id,
-        ))
+        stale = and_(
+            stale,
+            exists().where(
+                CatalogGeneration.id == EmbeddingVector.generation_id,
+                CatalogGeneration.server_id == server_id,
+            ),
+        )
     deleted = 0
     if batch_limit:
         async with state.db.derived.locked() as session:
-            identities = list((await session.execute(select(
-                EmbeddingVector.generation_id, EmbeddingVector.entry_id, EmbeddingVector.model_hash,
-            ).where(stale).limit(batch_limit))).all())
+            identities = list(
+                (
+                    await session.execute(
+                        select(
+                            EmbeddingVector.generation_id,
+                            EmbeddingVector.entry_id,
+                            EmbeddingVector.model_hash,
+                        )
+                        .where(stale)
+                        .limit(batch_limit)
+                    )
+                ).all()
+            )
             if identities:
-                result = await session.execute(delete(EmbeddingVector).where(
-                    stale, tuple_(EmbeddingVector.generation_id, EmbeddingVector.entry_id,
-                                  EmbeddingVector.model_hash).in_(identities),
-                ).execution_options(synchronize_session=False))
+                result = await session.execute(
+                    delete(EmbeddingVector)
+                    .where(
+                        stale,
+                        tuple_(
+                            EmbeddingVector.generation_id,
+                            EmbeddingVector.entry_id,
+                            EmbeddingVector.model_hash,
+                        ).in_(identities),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
                 deleted = result.rowcount
 
     # Only small reference metadata is loaded; vector payloads stay out of SQL and the event loop.
     async with state.db.session() as session:
-        services = {row.id: (row.revision, row.mode) for row in (await session.execute(
-            select(McpServer.id, McpServer.revision, McpServer.mode)
-        )).all()}
-        protected = set((await session.scalars(select(CatalogHead.server_id).where(
-            CatalogHead.status != "ready"
-        ))).all())
+        services = {
+            row.id: (row.revision, row.mode)
+            for row in (await session.execute(select(McpServer.id, McpServer.revision, McpServer.mode))).all()
+        }
+        protected = set(
+            (await session.scalars(select(CatalogHead.server_id).where(CatalogHead.status != "ready"))).all()
+        )
 
     cache_page = await run_blocking(state.embeddings.store.metadata_page, after=cache_after, limit=250)
-    capabilities = [tuple(value["capability"]) for _, value in cache_page
-                    if isinstance(value, dict) and isinstance(value.get("capability"), list)
-                    and len(value["capability"]) == 4 and all(isinstance(item, str) for item in value["capability"])
-                    and (server_id is None or value["capability"][0] == server_id)]
+    capabilities = [
+        tuple(value["capability"])
+        for _, value in cache_page
+        if isinstance(value, dict)
+        and isinstance(value.get("capability"), list)
+        and len(value["capability"]) == 4
+        and all(isinstance(item, str) for item in value["capability"])
+        and (server_id is None or value["capability"][0] == server_id)
+    ]
     provider_ids = list({item[0] for item in capabilities})
     live_capabilities = {}
     indexed_owners = set()
     if provider_ids:
         async with state.db.derived.session() as session:
-            indexed_owners.update((await session.execute(select(CatalogHead.server_id, CatalogHead.owner).where(
-                CatalogHead.server_id.in_(provider_ids), CatalogHead.generation_id.is_not(None),
-            ))).all())
-            records = (await session.execute(select(
-                CatalogGeneration.server_id, CatalogGeneration.owner,
-                CatalogEntry.kind, CatalogEntry.name_hash, CatalogEntry.summary,
-            ).join(CatalogEntry, CatalogEntry.generation_id == CatalogGeneration.id).join(
-                CatalogHead, CatalogHead.generation_id == CatalogGeneration.id,
-            ).where(tuple_(CatalogGeneration.server_id, CatalogGeneration.owner,
-                           CatalogEntry.kind, CatalogEntry.name_hash).in_(capabilities)))).all()
-            live_capabilities.update({(provider, owner, kind, name_hash): summary.get("semantic_hash")
-                                      for provider, owner, kind, name_hash, summary in records})
+            indexed_owners.update(
+                (
+                    await session.execute(
+                        select(CatalogHead.server_id, CatalogHead.owner).where(
+                            CatalogHead.server_id.in_(provider_ids),
+                            CatalogHead.generation_id.is_not(None),
+                        )
+                    )
+                ).all()
+            )
+            records = (
+                await session.execute(
+                    select(
+                        CatalogGeneration.server_id,
+                        CatalogGeneration.owner,
+                        CatalogEntry.kind,
+                        CatalogEntry.name_hash,
+                        CatalogEntry.summary,
+                    )
+                    .join(CatalogEntry, CatalogEntry.generation_id == CatalogGeneration.id)
+                    .join(
+                        CatalogHead,
+                        CatalogHead.generation_id == CatalogGeneration.id,
+                    )
+                    .where(
+                        tuple_(
+                            CatalogGeneration.server_id,
+                            CatalogGeneration.owner,
+                            CatalogEntry.kind,
+                            CatalogEntry.name_hash,
+                        ).in_(capabilities)
+                    )
+                )
+            ).all()
+            live_capabilities.update(
+                {
+                    (provider, owner, kind, name_hash): summary.get("semantic_hash")
+                    for provider, owner, kind, name_hash, summary in records
+                }
+            )
 
     def clean_cache():
         store = state.embeddings.store
@@ -779,8 +882,11 @@ async def prune_stale_vectors(state, *, batch_limit=250, server_id=None, startup
                     continue
                 refs = value.get("references")
                 if not isinstance(refs, list) or any(
-                    not isinstance(ref, list) or len(ref) != 2 or not isinstance(ref[0], str)
-                    or type(ref[1]) is not int for ref in refs
+                    not isinstance(ref, list)
+                    or len(ref) != 2
+                    or not isinstance(ref[0], str)
+                    or type(ref[1]) is not int
+                    for ref in refs
                 ):
                     if startup:
                         doomed.add(key)
@@ -790,7 +896,9 @@ async def prune_stale_vectors(state, *, batch_limit=250, server_id=None, startup
                 if any(ref[0] not in services for ref in refs):
                     doomed.add(key)
                     continue
-                if any(ref[0] in protected or services.get(ref[0], (None, None))[1] == "disabled" for ref in refs):
+                if any(
+                    ref[0] in protected or services.get(ref[0], (None, None))[1] == "disabled" for ref in refs
+                ):
                     continue
                 if model_hash and value.get("model_hash") != model_hash:
                     doomed.add(key)
@@ -807,8 +915,17 @@ async def prune_stale_vectors(state, *, batch_limit=250, server_id=None, startup
                             record = state.catalog.cache_store.items.get(cache_key, {})
                             data = record.get("data", {}) if isinstance(record, dict) else {}
                             for item in data.get(kind, []) if isinstance(data, dict) else []:
-                                name = item.get("uri") if kind == "resources" else item.get("uriTemplate") if kind == "templates" else item.get("name")
-                                if isinstance(name, str) and hashlib.sha256(name.encode()).hexdigest() == name_hash:
+                                name = (
+                                    item.get("uri")
+                                    if kind == "resources"
+                                    else item.get("uriTemplate")
+                                    if kind == "templates"
+                                    else item.get("name")
+                                )
+                                if (
+                                    isinstance(name, str)
+                                    and hashlib.sha256(name.encode()).hexdigest() == name_hash
+                                ):
                                     current_hash = resource_vector_hash(item)
                                     break
                     if current_hash != value.get("content_hash"):
@@ -822,8 +939,11 @@ async def prune_stale_vectors(state, *, batch_limit=250, server_id=None, startup
             return 0
 
     cached = await run_blocking(clean_cache)
-    return {"vectors": deleted, "cache_entries": cached,
-            "cache_next": cache_page[-1][0] if len(cache_page) == 250 else ""}
+    return {
+        "vectors": deleted,
+        "cache_entries": cached,
+        "cache_next": cache_page[-1][0] if len(cache_page) == 250 else "",
+    }
 
 
 async def reuse_generation_vectors(session, previous, generation):
@@ -833,16 +953,35 @@ async def reuse_generation_vectors(session, previous, generation):
     old, new = aliased(CatalogEntry), aliased(CatalogEntry)
     offset = 0
     while True:
-        rows = list((await session.execute(select(
-            EmbeddingVector, new.id.label("new_entry_id"), new.search_text,
-        ).join(old, old.id == EmbeddingVector.entry_id).join(new, and_(
-            new.generation_id == generation.id, new.kind == old.kind,
-            new.name_hash == old.name_hash, new.schema_hash == old.schema_hash,
-        )).where(
-            EmbeddingVector.generation_id == previous,
-            EmbeddingVector.scope_key == generation.scope_key,
-            EmbeddingVector.owner == generation.owner,
-        ).order_by(new.id, EmbeddingVector.model_hash).offset(offset).limit(250))).all())
+        rows = list(
+            (
+                await session.execute(
+                    select(
+                        EmbeddingVector,
+                        new.id.label("new_entry_id"),
+                        new.search_text,
+                    )
+                    .join(old, old.id == EmbeddingVector.entry_id)
+                    .join(
+                        new,
+                        and_(
+                            new.generation_id == generation.id,
+                            new.kind == old.kind,
+                            new.name_hash == old.name_hash,
+                            new.schema_hash == old.schema_hash,
+                        ),
+                    )
+                    .where(
+                        EmbeddingVector.generation_id == previous,
+                        EmbeddingVector.scope_key == generation.scope_key,
+                        EmbeddingVector.owner == generation.owner,
+                    )
+                    .order_by(new.id, EmbeddingVector.model_hash)
+                    .offset(offset)
+                    .limit(250)
+                )
+            ).all()
+        )
         if not rows:
             return
 
@@ -851,19 +990,27 @@ async def reuse_generation_vectors(session, previous, generation):
             for vector, entry_id, text in candidates:
                 if vector.content_hash != hashlib.sha256(text.encode()).hexdigest():
                     continue
-                values.append({
-                    "generation_id": generation.id, "entry_id": entry_id,
-                    "model_hash": vector.model_hash, "scope_key": generation.scope_key,
-                    "owner": generation.owner, "content_hash": vector.content_hash,
-                    "artifact_id": vector.artifact_id, "artifact_bytes": vector.artifact_bytes,
-                    "vector_index": vector.vector_index, "dimension": vector.dimension,
-                })
+                values.append(
+                    {
+                        "generation_id": generation.id,
+                        "entry_id": entry_id,
+                        "model_hash": vector.model_hash,
+                        "scope_key": generation.scope_key,
+                        "owner": generation.owner,
+                        "content_hash": vector.content_hash,
+                        "artifact_id": vector.artifact_id,
+                        "artifact_bytes": vector.artifact_bytes,
+                        "vector_index": vector.vector_index,
+                        "dimension": vector.dimension,
+                    }
+                )
             return values
 
         values = await asyncio.to_thread(prepare)
         if values:
             from .catalog_sql_budget import check_sql_budget
-            await check_sql_budget(session, sum(512 + len(value['owner'].encode()) for value in values))
+
+            await check_sql_budget(session, sum(512 + len(value["owner"].encode()) for value in values))
             await session.execute(insert(EmbeddingVector), values)
         offset += len(rows)
 

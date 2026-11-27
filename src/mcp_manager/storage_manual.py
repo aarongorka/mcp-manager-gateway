@@ -1,4 +1,5 @@
 """Explicit administrator cleanup, bounded batches and exact managed backup identity."""
+
 import os
 import re
 from datetime import UTC, datetime
@@ -19,12 +20,19 @@ async def current_backup(state):
         return None
     root = state.config.data_dir.resolve()
     folder = root / "backups/storage" / identity
+
     def inspect():
         if folder.is_symlink() or folder.is_junction() or not folder.resolve().is_relative_to(root):
             raise HTTPException(409, "Backup directory is not a regular managed directory")
         return folder.is_dir()
-    return {"id": identity, "exists": await run_blocking(inspect),
-            "ready": receipt.get("phase") == "completed", "status": receipt.get("backup_delete_status", "retained"), "deleted_at": receipt.get("backup_deleted_at")}
+
+    return {
+        "id": identity,
+        "exists": await run_blocking(inspect),
+        "ready": receipt.get("phase") == "completed",
+        "status": receipt.get("backup_delete_status", "retained"),
+        "deleted_at": receipt.get("backup_deleted_at"),
+    }
 
 
 def _backup_paths(folder):
@@ -40,6 +48,7 @@ def _backup_paths(folder):
             yield path, False
         else:
             raise RuntimeError("Backup contains an unsupported file")
+
     yield from visit(folder, 0)
 
 
@@ -47,7 +56,7 @@ async def delete_backup(state, identity, authorize, user_id):
     backup = await current_backup(state)
     if not backup or backup["id"] != identity or not backup["ready"]:
         raise HTTPException(409, "Only the completed migration backup can be deleted")
-    folder = (state.config.data_dir.resolve() / "backups/storage" / identity)
+    folder = state.config.data_dir.resolve() / "backups/storage" / identity
     deleted = 0
     async with state.db.locked() as session:
         await authorize(session)
@@ -57,6 +66,7 @@ async def delete_backup(state, identity, authorize, user_id):
         row.value = dict(row.value, backup_delete_status="deleting")
     if backup["exists"]:
         cursor = _backup_paths(folder)
+
         def remove_batch():
             count = 0
             for _ in range(100):
@@ -73,12 +83,17 @@ async def delete_backup(state, identity, authorize, user_id):
                     path.unlink()
                     count += 1
             return count, False
+
         try:
             while True:
                 async with state.db.locked() as session:
                     await authorize(session)
                     row = await session.get(SystemSetting, LAYOUT_KEY)
-                    if not row or row.value.get("run_id") != identity or row.value.get("phase") != "completed":
+                    if (
+                        not row
+                        or row.value.get("run_id") != identity
+                        or row.value.get("phase") != "completed"
+                    ):
                         raise HTTPException(409, "Migration state changed during cleanup")
                     count, complete = await run_blocking(remove_batch)
                 deleted += count
@@ -90,7 +105,9 @@ async def delete_backup(state, identity, authorize, user_id):
         await authorize(session)
         row = await session.get(SystemSetting, LAYOUT_KEY)
         if row and row.value.get("run_id") == identity:
-            row.value = dict(row.value, backup_delete_status="deleted", backup_deleted_at=datetime.now(UTC).isoformat())
+            row.value = dict(
+                row.value, backup_delete_status="deleted", backup_deleted_at=datetime.now(UTC).isoformat()
+            )
     await state.logs.audit("storage.backup.delete", user_id, {"backup_id": identity, "files": deleted})
     return {"deleted_files": deleted, "backup_id": identity}
 
@@ -101,12 +118,16 @@ async def clear_query_caches(state, authorize, user_id):
         while True:
             async with state.db.locked() as session:
                 await authorize(session)
+
                 def clear_batch(cache=cache):
                     with cache.gate.operation(), cache.lock:
-                        result = cache.connection.execute("""DELETE FROM cache_items WHERE domain=?
+                        result = cache.connection.execute(
+                            """DELETE FROM cache_items WHERE domain=?
                             AND key IN(SELECT key FROM cache_items WHERE domain=? LIMIT 250)""",
-                            [cache.domain, cache.domain])
+                            [cache.domain, cache.domain],
+                        )
                         return result.rowcount
+
                 count = await run_blocking(clear_batch)
             deleted += count
             if count < 250:

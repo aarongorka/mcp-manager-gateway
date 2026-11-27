@@ -1,4 +1,5 @@
 """Same-host admission: ordinary operations overlap; exclusive maintenance fails fast."""
+
 import asyncio
 import threading
 from contextlib import ExitStack, asynccontextmanager, contextmanager
@@ -16,12 +17,16 @@ class StorageGate:
         root.mkdir(parents=True, exist_ok=True)
         self.workers = root / "derived-workers"
         self.workers.mkdir(exist_ok=True)
-        self.admission = FileLock(str(root / "derived-admission.lock"), timeout=5, thread_local=False, preserve_lock_file=True)
+        self.admission = FileLock(
+            str(root / "derived-admission.lock"), timeout=5, thread_local=False, preserve_lock_file=True
+        )
         identity = uuid4().hex
         self.lease_path = self.workers / (identity + ".lease")
         self.activity_path = self.workers / (identity + ".activity")
         self.lease = FileLock(str(self.lease_path), timeout=0, thread_local=False, preserve_lock_file=True)
-        self.activity = FileLock(str(self.activity_path), timeout=5, thread_local=False, preserve_lock_file=True)
+        self.activity = FileLock(
+            str(self.activity_path), timeout=5, thread_local=False, preserve_lock_file=True
+        )
         self.local = threading.RLock()
         self.count, self.closed = 0, False
         with self.admission.acquire(poll_interval=0.001):
@@ -39,6 +44,7 @@ class StorageGate:
                         self.activity.acquire()
                 except Timeout as exc:
                     from .runtime import GatewayError
+
                     raise GatewayError("storage_busy", "Storage maintenance is active; retry later") from exc
             self.count += 1
 
@@ -84,8 +90,9 @@ class StorageGate:
             try:
                 held.enter_context(FileLock(self.admission.lock_file, timeout=0, preserve_lock_file=True))
                 for path in self.workers.glob("*.lease"):
-                    held.enter_context(FileLock(str(path.with_suffix(".activity")),
-                                                timeout=0, preserve_lock_file=True))
+                    held.enter_context(
+                        FileLock(str(path.with_suffix(".activity")), timeout=0, preserve_lock_file=True)
+                    )
                     lease = FileLock(str(path), timeout=0, preserve_lock_file=True)
                     try:
                         with lease:

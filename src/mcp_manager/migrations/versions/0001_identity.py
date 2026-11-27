@@ -1,4 +1,5 @@
 """Initial identity and server configuration schema."""
+
 import sqlalchemy as sa
 from alembic import op
 
@@ -9,7 +10,8 @@ depends_on = None
 
 
 def upgrade():
-    op.create_table("users",
+    op.create_table(
+        "users",
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("username", sa.String(64), unique=True, nullable=False),
         sa.Column("email", sa.String(254), nullable=False),
@@ -19,8 +21,10 @@ def upgrade():
         sa.Column("auth_version", sa.Integer(), nullable=False),
         sa.Column("scope_mode", sa.String(16), nullable=False),
         sa.Column("mcp_ids", sa.JSON(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False))
-    op.create_table("mcp_servers",
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_table(
+        "mcp_servers",
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("slug", sa.String(128), unique=True, nullable=False),
         sa.Column("name", sa.String(128), nullable=False),
@@ -31,8 +35,10 @@ def upgrade():
         sa.Column("isolation", sa.String(16), nullable=False),
         sa.Column("config", sa.JSON(), nullable=False),
         sa.Column("revision", sa.Integer(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False))
-    op.create_table("api_tokens",
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_table(
+        "api_tokens",
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("user_id", sa.String(36), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
         sa.Column("name", sa.String(128), nullable=False),
@@ -43,20 +49,27 @@ def upgrade():
         sa.Column("scope_mode", sa.String(16), nullable=False),
         sa.Column("mcp_ids", sa.JSON(), nullable=False),
         sa.Column("discovery_mode", sa.String(16), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False))
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
     op.create_index("ix_api_tokens_user_id", "api_tokens", ["user_id"])
-    op.create_table("auth_sessions",
+    op.create_table(
+        "auth_sessions",
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("user_id", sa.String(36), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
         sa.Column("auth_version", sa.Integer(), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True)),
         sa.Column("revoked", sa.Boolean(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False))
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
     op.create_index("ix_auth_sessions_user_id", "auth_sessions", ["user_id"])
-    settings = op.create_table("system_settings",
+    settings = op.create_table(
+        "system_settings",
         sa.Column("key", sa.String(128), primary_key=True),
-        sa.Column("value", sa.JSON(), nullable=False))
-    op.bulk_insert(settings, [{"key": "_identity_lock", "value": op.inline_literal("true")}], multiinsert=False)
+        sa.Column("value", sa.JSON(), nullable=False),
+    )
+    op.bulk_insert(
+        settings, [{"key": "_identity_lock", "value": op.inline_literal("true")}], multiinsert=False
+    )
 
 
 def downgrade():

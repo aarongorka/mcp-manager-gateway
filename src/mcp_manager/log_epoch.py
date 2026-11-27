@@ -1,4 +1,5 @@
 """Constant-size append fences; a physically deleted call never needs an eternal tombstone."""
+
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ MAX_EPOCH = 2**32 - 1
 
 class LogEpoch:
     """The caller supplies the shared call-source lock; identity remains a UUID string."""
+
     def __init__(self, calls_root, lock):
         self.root = Path(calls_root).resolve()
         self.path = self.root / ".sources" / "epochs.json"
@@ -36,10 +38,14 @@ class LogEpoch:
         if len(raw) > 1024:
             raise RuntimeError("Call epoch metadata exceeds its fixed budget")
         value = json.loads(raw)
-        if (not isinstance(value, dict) or set(value) != {"format", "current", "retired"}
-                or value["format"] != 1 or type(value["current"]) is not int
-                or type(value["retired"]) is not int
-                or not 0 <= value["retired"] < value["current"] <= MAX_EPOCH):
+        if (
+            not isinstance(value, dict)
+            or set(value) != {"format", "current", "retired"}
+            or value["format"] != 1
+            or type(value["current"]) is not int
+            or type(value["retired"]) is not int
+            or not 0 <= value["retired"] < value["current"] <= MAX_EPOCH
+        ):
             raise RuntimeError("Invalid call epoch metadata; restore consistent log storage before writing")
         return value
 
@@ -52,12 +58,11 @@ class LogEpoch:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
-            if os.name != "nt":
-                descriptor = os.open(self.path.parent, os.O_RDONLY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
+            descriptor = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -109,7 +114,9 @@ class LogEpoch:
         with self.lock:
             value = self._read()
             if value["current"] == MAX_EPOCH:
-                raise GatewayError("log_epoch_capacity", "Call epoch space exhausted; do not discard deletion decisions")
+                raise GatewayError(
+                    "log_epoch_capacity", "Call epoch space exhausted; do not discard deletion decisions"
+                )
             value = {"format": 1, "current": value["current"] + 1, "retired": value["current"]}
             self._write(value)
             return value["retired"]

@@ -1,4 +1,5 @@
 """Administrator-only audit inspection and recoverable background maintenance."""
+
 import csv
 import io
 import json
@@ -24,9 +25,11 @@ def filters_for(request, values=None):
     result = {key: value for key, value in raw.items() if key in FILTERS and value not in (None, "")}
     if any(not isinstance(value, str) or len(value) > 500 for value in result.values()):
         raise HTTPException(422, "Audit filters must be strings of at most 500 characters")
-    for key, allowed in (("result", {"success", "failure", "pending", "unknown"}),
-                         ("actor_type", {"user", "system", "anonymous"}),
-                         ("source", {"web", "cli", "system", "gateway", "unknown"})):
+    for key, allowed in (
+        ("result", {"success", "failure", "pending", "unknown"}),
+        ("actor_type", {"user", "system", "anonymous"}),
+        ("source", {"web", "cli", "system", "gateway", "unknown"}),
+    ):
         if key in result and result[key] not in allowed:
             raise HTTPException(422, "Invalid " + key)
     store = request.app.state.logs
@@ -39,15 +42,23 @@ def filters_for(request, values=None):
 
 
 def actor_for(request, user):
-    return {"user_id": user.id, "username": user.username, "source": "web", "actor_type": "user",
-            "ip": request.client.host if request.client else None,
-            "request_id": (AUDIT_CONTEXT.get() or {}).get("request_id")}
+    return {
+        "user_id": user.id,
+        "username": user.username,
+        "source": "web",
+        "actor_type": "user",
+        "ip": request.client.host if request.client else None,
+        "request_id": (AUDIT_CONTEXT.get() or {}).get("request_id"),
+    }
 
 
 async def resolve_mcp_names(request, events):
     """Fill missing names for old events without changing stored name snapshots."""
-    ids = {event["target_id"] for event in events
-           if event.get("target_type") == "mcp" and event.get("target_id") and not event.get("target_name")}
+    ids = {
+        event["target_id"]
+        for event in events
+        if event.get("target_type") == "mcp" and event.get("target_id") and not event.get("target_name")
+    }
     if not ids:
         return
     async with request.app.state.db.session() as session:
@@ -59,8 +70,9 @@ async def resolve_mcp_names(request, events):
 
 
 @router.get("")
-async def query_audits(request: Request, page: int = Query(1, ge=1),
-                       page_size: int = Query(20, ge=1, le=200), user=ADMIN):
+async def query_audits(
+    request: Request, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=200), user=ADMIN
+):
     result = await request.app.state.logs.audits.query(page=page, page_size=page_size, **filters_for(request))
     await resolve_mcp_names(request, result["items"])
     await web_authorizer(request)()
@@ -85,8 +97,12 @@ def csv_line(values):
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
     # Spreadsheet formulas are executable even when correctly CSV quoted.
-    writer.writerow(["'" + str(value) if str(value).lstrip().startswith(("=", "+", "-", "@", "\t", "\r"))
-                     else value for value in values])
+    writer.writerow(
+        [
+            "'" + str(value) if str(value).lstrip().startswith(("=", "+", "-", "@", "\t", "\r")) else value
+            for value in values
+        ]
+    )
     return stream.getvalue()
 
 
@@ -98,6 +114,7 @@ async def export_audits(request: Request, format: str = "json", user=ADMIN):
     store = request.app.state.logs
     ceiling = await store.audits.watermark()
     await store.audit("audit.export", user.id, {"format": format, "filters": filters})
+
     async def stream():
         cursor, first = None, True
         if format == "json":
@@ -116,21 +133,34 @@ async def export_audits(request: Request, format: str = "json", user=ADMIN):
                     if format == "json":
                         yield ("" if first else ",") + json.dumps(event, ensure_ascii=False)
                     else:
-                        yield csv_line([event.get(key) if event.get(key) is not None else "" for key in COLUMNS] +
-                                       [json.dumps(event["details"], ensure_ascii=False)])
+                        yield csv_line(
+                            [event.get(key) if event.get(key) is not None else "" for key in COLUMNS]
+                            + [json.dumps(event["details"], ensure_ascii=False)]
+                        )
                     first = False
             if format == "json":
                 yield "]"
-    return StreamingResponse(stream(), media_type="application/json" if format == "json" else "text/csv",
-        headers={"Content-Disposition": 'attachment; filename="audit-logs.' + format + '"', "Cache-Control": "no-store"})
+
+    return StreamingResponse(
+        stream(),
+        media_type="application/json" if format == "json" else "text/csv",
+        headers={
+            "Content-Disposition": 'attachment; filename="audit-logs.' + format + '"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 async def submit_delete(request, user, ids, filters, action):
     actor = actor_for(request, user)
     ceiling = await request.app.state.logs.audits.watermark()
+
     async def operation(_):
         await web_authorizer(request)()
-        return await request.app.state.logs.audits.delete(ids, actor=actor, max_seq=ceiling, action=action, **filters)
+        return await request.app.state.logs.audits.delete(
+            ids, actor=actor, max_seq=ceiling, action=action, **filters
+        )
+
     return await request.app.state.jobs.submit(action, ["audit"], operation, user.id)
 
 
@@ -140,8 +170,11 @@ async def delete_audits(data: dict, request: Request, user=ADMIN):
     if set(data) - {"ids", "filters", "confirm"}:
         raise HTTPException(422, "Unknown audit deletion option")
     ids = data.get("ids")
-    if ids is not None and (not isinstance(ids, list) or not 1 <= len(ids) <= 500
-                            or any(not isinstance(item, str) or not 1 <= len(item) <= 128 for item in ids)):
+    if ids is not None and (
+        not isinstance(ids, list)
+        or not 1 <= len(ids) <= 500
+        or any(not isinstance(item, str) or not 1 <= len(item) <= 128 for item in ids)
+    ):
         raise HTTPException(422, "Select between 1 and 500 event IDs")
     if ids is None and data.get("confirm") is not True:
         raise HTTPException(422, "Confirm deleting all matching audit events")
@@ -168,6 +201,7 @@ async def rebuild_audits(request: Request, user=ADMIN):
         await request.app.state.logs.audits.rebuild()
         await request.app.state.logs.audit("audit.rebuild", user.id, {"phase": "completed"})
         return {"rebuilt": True}
+
     return await request.app.state.jobs.submit("audit.rebuild", ["audit"], operation, user.id)
 
 

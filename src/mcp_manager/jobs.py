@@ -1,8 +1,10 @@
 """Persistent jobs executed by a fixed, fair, bounded worker pool."""
+
 import asyncio
 import logging
 from collections import OrderedDict, defaultdict, deque
 from dataclasses import dataclass, field
+from typing import cast
 
 from .diagnostics import safe_diagnostic_error
 from .paging import envelope_bytes
@@ -98,10 +100,16 @@ class Jobs:
         except GatewayError as exc:
             if exc.code != "artifact_too_large":
                 raise
-            await self.store.append_result(context.identity, ordinal, {
-                "item": str(ordinal), "ok": False, "outcome_unknown": bool(result.get("ok")),
-                "error": "Result exceeds storage byte budget; operation was not replayed",
-            })
+            await self.store.append_result(
+                context.identity,
+                ordinal,
+                {
+                    "item": str(ordinal),
+                    "ok": False,
+                    "outcome_unknown": bool(result.get("ok")),
+                    "error": "Result exceeds storage byte budget; operation was not replayed",
+                },
+            )
         context.remaining -= 1
         if context.remaining == 0:
             await self._complete(context.identity)
@@ -111,7 +119,9 @@ class Jobs:
         if context is None:
             return
         status = await self.store.get_status(identity)
-        state = "cancelled" if context.cancelled else "completed_with_errors" if status["failed"] else "completed"
+        state = (
+            "cancelled" if context.cancelled else "completed_with_errors" if status["failed"] else "completed"
+        )
         status = await self.store.set_status(identity, state)
         self.contexts.pop(identity, None)
         future = self.tasks.pop(identity, None)
@@ -158,7 +168,7 @@ class Jobs:
                             value = await child
                             result = {"item": item, "ok": True, "result": value}
                         except asyncio.CancelledError:
-                            shutdown_requested = bool(asyncio.current_task().cancelling())
+                            shutdown_requested = bool(cast(asyncio.Task, asyncio.current_task()).cancelling())
                             self._cancel_now(context.identity)
                             result["outcome_unknown"] = True
                             if context.cancel_operation:
@@ -169,8 +179,13 @@ class Jobs:
                         except Exception as exc:  # noqa: BLE001 - one item must not fail its job
                             config = item if isinstance(item, dict) else {}
                             safe = safe_diagnostic_error(exc, config=config)
-                            result = {"item": item, "ok": False, "error": safe["message"], "code": safe["code"],
-                                      "outcome_unknown": safe["code"] == "outcome_unknown"}
+                            result = {
+                                "item": item,
+                                "ok": False,
+                                "error": safe["message"],
+                                "code": safe["code"],
+                                "outcome_unknown": safe["code"] == "outcome_unknown",
+                            }
                         finally:
                             context.active.pop(ordinal, None)
                 await self._record(context, ordinal, result)
@@ -185,12 +200,16 @@ class Jobs:
                 LOGGER.exception("Job persistence failed: %s", type(exc).__name__)
                 self._cancel_now(context.identity)
                 try:
-                    await self.store.set_status(context.identity, "failed", error="Persistence failed; operations were not replayed")
+                    await self.store.set_status(
+                        context.identity, "failed", error="Persistence failed; operations were not replayed"
+                    )
                 finally:
                     self.contexts.pop(context.identity, None)
                     future = self.tasks.pop(context.identity, None)
                     if future is not None and not future.done():
-                        future.set_exception(GatewayError("job_persistence_failed", "Could not persist job progress"))
+                        future.set_exception(
+                            GatewayError("job_persistence_failed", "Could not persist job progress")
+                        )
             finally:
                 if admitted:
                     self.limit.release()

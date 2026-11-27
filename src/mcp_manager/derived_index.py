@@ -1,4 +1,5 @@
 """One disposable local index and a connection-safe legacy rename."""
+
 from __future__ import annotations
 
 import contextlib
@@ -44,6 +45,7 @@ def prepare_index_path(data_dir: Path, *, migrate: bool = True) -> Path:
 
 class DerivedIndex:
     """Separate pooled sessions, with explicit routing for authority lookups."""
+
     def __init__(self, database):
         from sqlalchemy import event
         from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -53,7 +55,8 @@ class DerivedIndex:
 
         self.path = prepare_index_path(database.settings.data_dir)
         self.engine = create_async_engine(
-            "sqlite+aiosqlite:///" + self.path.as_posix(), json_serializer=strict_json_dumps,
+            "sqlite+aiosqlite:///" + self.path.as_posix(),
+            json_serializer=strict_json_dumps,
         )
 
         @event.listens_for(self.engine.sync_engine, "connect")
@@ -68,6 +71,7 @@ class DerivedIndex:
         main_bindings = {table: database.engine for table in Base.metadata.tables.values()}
         self._sessions = async_sessionmaker(self.engine, binds=main_bindings, expire_on_commit=False)
         from .storage_gate import StorageGate
+
         self.gate = StorageGate(database.settings.data_dir)
 
     @contextlib.asynccontextmanager
@@ -79,6 +83,7 @@ class DerivedIndex:
 
     async def initialize(self):
         from .derived_schema import migrate_derived_schema
+
         async with self.gate.async_operation(), self.engine.begin() as connection:
             # sqlite3 legacy transaction mode does not BEGIN for DDL. A real
             # write transaction must precede schema steps and version markers.

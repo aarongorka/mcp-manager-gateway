@@ -1,4 +1,6 @@
 """Personal credential status and update endpoints."""
+
+import contextlib
 import copy
 import time
 
@@ -39,29 +41,41 @@ class PersonalRefresh(BaseModel):
 async def personal_credential_status(state, row, user_id, *, session=None):
     status = await state.credentials.status(row, user_id, session=session)
     supported = row.transport in HTTP_TRANSPORTS and status["required"]
-    allowed = supported and row.mode != "disabled" and status["state"] not in {
-        "missing", "pending_authorization", "not_required",
-    }
+    allowed = (
+        supported
+        and row.mode != "disabled"
+        and status["state"]
+        not in {
+            "missing",
+            "pending_authorization",
+            "not_required",
+        }
+    )
     reason = ""
     if not supported:
-        reason = "仅支持按用户隔离且需要认证的 HTTP 类服务"
+        reason = "Only per-user isolated HTTP services that require authentication are supported"
     elif row.mode == "disabled":
-        reason = "此服务已禁用"
+        reason = "This service is disabled"
     elif status["state"] == "missing":
-        reason = ("请联系管理员完善 OAuth 共享配置" if status["auth_type"] == "oauth"
-                  and status["config_isolation"] == "shared" else "请先保存个人凭据")
+        reason = (
+            "Please ask an administrator to complete the shared OAuth configuration"
+            if status["auth_type"] == "oauth" and status["config_isolation"] == "shared"
+            else "Please save your personal credentials first"
+        )
     elif status["state"] == "pending_authorization":
-        reason = "请先完成本人 OAuth 授权"
+        reason = "Please complete your own OAuth authorisation first"
     elif status["auth_type"] == "oauth":
         from .oauth import token_expiry
 
         personal = await state.credentials.load(row.id, user_id, session=session)
         token = personal.get("oauth_token", {})
         if token_expiry(token) <= time.time() + 60 and not token.get("refresh_token"):
-            allowed, reason = False, "本人 OAuth 授权已过期，请重新授权"
+            allowed, reason = False, "Your OAuth authorisation has expired. Please reauthorise"
     return status | {
-        "revision": row.revision, "refresh_supported": supported,
-        "refresh_allowed": allowed, "refresh_reason": reason,
+        "revision": row.revision,
+        "refresh_supported": supported,
+        "refresh_allowed": allowed,
+        "refresh_reason": reason,
     }
 
 
@@ -80,11 +94,7 @@ def personal_authorizer(request, server_id: str, revision: int, *, refresh=False
             raise HTTPException(409, "MCP configuration changed; reload before saving")
         if row.isolation != "user":
             raise HTTPException(422, "Personal credentials require user isolation")
-        if (
-            user.role != "admin"
-            and user.scope_mode != "all"
-            and server_id not in user.mcp_ids
-        ):
+        if user.role != "admin" and user.scope_mode != "all" and server_id not in user.mcp_ids:
             raise HTTPException(404, "MCP not found")
         if refresh:
             status = await personal_credential_status(request.app.state, row, user.id, session=session)
@@ -102,7 +112,11 @@ def personal_authorizer(request, server_id: str, revision: int, *, refresh=False
 @router.post("/mcps/credentials/status-batch")
 async def credential_status_batch(data: dict, request: Request, user=USER):
     ids = data.get("ids")
-    if not isinstance(ids, list) or len(ids) > 50 or any(not isinstance(item, str) or not item for item in ids):
+    if (
+        not isinstance(ids, list)
+        or len(ids) > 50
+        or any(not isinstance(item, str) or not item for item in ids)
+    ):
         raise HTTPException(422, "ids must contain at most 50 non-empty strings")
     requested = list(dict.fromkeys(ids))
     async with request.app.state.db.locked() as session:
@@ -111,7 +125,11 @@ async def credential_status_batch(data: dict, request: Request, user=USER):
         if actor.role != "admin" and actor.scope_mode != "all":
             permitted_ids = set(actor.mcp_ids)
             allowed = [item for item in requested if item in permitted_ids]
-        rows = (await session.scalars(select(McpServer).where(McpServer.id.in_(allowed)))).all() if allowed else []
+        rows = (
+            (await session.scalars(select(McpServer).where(McpServer.id.in_(allowed)))).all()
+            if allowed
+            else []
+        )
         by_id = {row.id: row for row in rows}
         items = []
         for identity in allowed:
@@ -136,11 +154,22 @@ async def credential_status(server_id: str, request: Request, user=USER):
 
             payload = await state.credentials.load(row.id, "service")
             config = payload.get("auth_config") or state.catalog.unseal(row.config).get("auth", {})
-            fields = ("auth_mode", "authorization_url", "token_url", "client_id", "scopes", "client_name",
-                      "callback_path", "cimd_metadata_source", "cimd_external_url", "token_endpoint_auth_method")
+            fields = (
+                "auth_mode",
+                "authorization_url",
+                "token_url",
+                "client_id",
+                "scopes",
+                "client_name",
+                "callback_path",
+                "cimd_metadata_source",
+                "cimd_external_url",
+                "token_endpoint_auth_method",
+            )
             status["oauth_config_summary"] = {
                 key: resource_log_value(config[key]) if key.endswith("_url") else config[key]
-                for key in fields if key in config
+                for key in fields
+                if key in config
             }
     return status
 
@@ -169,14 +198,11 @@ async def save_credentials(server_id: str, data: dict, request: Request, user=US
         if saved_type == "oauth" and config_isolation(descriptor) != "user":
             raise HTTPException(422, "Shared OAuth configuration is managed by an administrator")
 
-        previous = await state.credentials.materialize(
-            row, actor.id, session=session, require=False
-        )
+        previous = await state.credentials.materialize(row, actor.id, session=session, require=False)
+        cleared_states = None
         resolved_auth = restore(submitted, previous.get("auth", {}))
         if contains_redacted(resolved_auth):
-            raise GatewayError(
-                "auth_required", "Saved credential is unavailable; enter it again"
-            )
+            raise GatewayError("auth_required", "Saved credential is unavailable; enter it again")
         if saved_type in STATIC_AUTH_FIELDS and not static_auth_configured(saved_type, resolved_auth):
             raise HTTPException(422, "Complete all required credential fields")
         full = copy.deepcopy(descriptor)
@@ -184,30 +210,31 @@ async def save_credentials(server_id: str, data: dict, request: Request, user=US
         if saved_type == "oauth":
             full["auth"]["config_isolation"] = "user"
         validate_service_config(row.transport, row.isolation, full)
-        await state.credentials.persist_config(
-            session, row, full, row.isolation, actor.id
-        )
+        await state.credentials.persist_config(session, row, full, row.isolation, actor.id)
         from .oauth_config import comparable_settings
 
         oauth_changed = saved_type == "oauth" and (
-            comparable_settings(previous.get("auth", {})) != comparable_settings(resolved_auth))
+            comparable_settings(previous.get("auth", {})) != comparable_settings(resolved_auth)
+        )
         if oauth_changed:
             cleared_states = state.oauth.flows.invalidate(server_id, actor.id)
 
     if oauth_changed:
-        await state.oauth.audit("oauth.state_invalidated", actor.id, server_id,
-                                reason="config_changed", cleared_states=cleared_states)
+        await state.oauth.audit(
+            "oauth.state_invalidated",
+            actor.id,
+            server_id,
+            reason="config_changed",
+            cleared_states=cleared_states,
+        )
     await state.runtime.invalidate_credential(server_id, actor.id)
     from .storage_async import run_blocking
+
     await run_blocking(state.catalog.delete_cache, row, actor.id)
     if row.mode != "disabled":
-        try:
-            await state.catalog.refresh(
-                server_id, actor.id, authorize=authorize
-            )
-        except (GatewayError, HTTPException):
-            # The status endpoint exposes fail-closed discovery diagnostics.
-            pass
+        # The status endpoint exposes fail-closed discovery diagnostics.
+        with contextlib.suppress(GatewayError, HTTPException):
+            await state.catalog.refresh(server_id, actor.id, authorize=authorize)
     current = await state.catalog.get(server_id)
     return await personal_credential_status(state, current, actor.id)
 
@@ -225,6 +252,7 @@ async def refresh_personal_capabilities(server_id: str, data: PersonalRefresh, r
     await state.logs.audit("mcp.credentials.refresh", actor.id, {"mcp_id": server_id})
     return {
         **await personal_credential_status(state, current, actor.id),
-        "cache_status": cache["cache_status"], "cache_at": cache.get("cache_at"),
+        "cache_status": cache["cache_status"],
+        "cache_at": cache.get("cache_at"),
         **{key: result[key] for key in ("tool_count", "resource_count", "prompt_count", "template_count")},
     }

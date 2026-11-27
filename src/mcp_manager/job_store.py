@@ -1,4 +1,5 @@
 """Main-database job statuses, unique result append and bounded reads."""
+
 import asyncio
 from datetime import timedelta
 
@@ -19,18 +20,35 @@ STATUSES = TERMINAL | {"queued", "running"}
 
 
 def status_dict(row):
-    return {name: getattr(row, name) for name in
-            ("id", "user_id", "action", "status", "total", "completed", "succeeded", "failed",
-             "cancelled", "version", "error")} | {
-                 "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
+    return {
+        name: getattr(row, name)
+        for name in (
+            "id",
+            "user_id",
+            "action",
+            "status",
+            "total",
+            "completed",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "version",
+            "error",
+        )
+    } | {"created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
 
 
 def result_summary(ordinal, result):
     item = redact(result.get("item"))
     label = strict_json_dumps(item)[:256]
-    return {"index": ordinal, "item": label, "ok": bool(result.get("ok")),
-            "cancelled": bool(result.get("cancelled")), "outcome_unknown": bool(result.get("outcome_unknown")),
-            "error": str(result.get("error", ""))[:500]}
+    return {
+        "index": ordinal,
+        "item": label,
+        "ok": bool(result.get("ok")),
+        "cancelled": bool(result.get("cancelled")),
+        "outcome_unknown": bool(result.get("outcome_unknown")),
+        "error": str(result.get("error", ""))[:500],
+    }
 
 
 class JobStore:
@@ -38,7 +56,12 @@ class JobStore:
         self.db, self.artifacts, self.signing_key = db, artifacts.for_namespace("durable"), signing_key
 
     async def create_job(self, action, total, *, user_id=None, identity=None):
-        if not isinstance(action, str) or not 1 <= len(action) <= 128 or type(total) is not int or not 0 <= total <= 1000:
+        if (
+            not isinstance(action, str)
+            or not 1 <= len(action) <= 128
+            or type(total) is not int
+            or not 0 <= total <= 1000
+        ):
             raise ValueError("Invalid job action or item count")
         async with self.db.locked() as session:
             row = JobRecord(action=action, total=total, user_id=user_id)
@@ -59,9 +82,21 @@ class JobStore:
         filters = [JobRecord.user_id == user_id] if user_id else []
         async with self.db.session() as session:
             total = await session.scalar(select(func.count()).select_from(JobRecord).where(*filters))
-            rows = (await session.scalars(select(JobRecord).where(*filters).order_by(
-                JobRecord.created_at.desc(), JobRecord.id).offset((page - 1) * limit).limit(limit))).all()
-            return {"items": [status_dict(row) for row in rows], "total": total, "page": page, "page_size": limit}
+            rows = (
+                await session.scalars(
+                    select(JobRecord)
+                    .where(*filters)
+                    .order_by(JobRecord.created_at.desc(), JobRecord.id)
+                    .offset((page - 1) * limit)
+                    .limit(limit)
+                )
+            ).all()
+            return {
+                "items": [status_dict(row) for row in rows],
+                "total": total,
+                "page": page,
+                "page_size": limit,
+            }
 
     async def set_status(self, job_id, status, *, error=""):
         if status not in STATUSES:
@@ -88,7 +123,8 @@ class JobStore:
         safe["item"] = await asyncio.to_thread(redact, result.get("item"))
         if result.get("error"):
             safe["error"] = safe_diagnostic_error(
-                ValueError(str(result["error"])), config=result.get("item") if isinstance(result.get("item"), dict) else {}
+                ValueError(str(result["error"])),
+                config=result.get("item") if isinstance(result.get("item"), dict) else {},
             )["message"]
         safe = await asyncio.to_thread(jsonable_encoder, safe)
         summary = await asyncio.to_thread(result_summary, ordinal, safe)
@@ -99,8 +135,15 @@ class JobStore:
                 raise GatewayError("job_not_found", "Job or result slot no longer exists")
             if await session.get(JobResult, (job_id, ordinal)):
                 return False
-            session.add(JobResult(job_id=job_id, ordinal=ordinal, summary=summary,
-                                  artifact_id=ref.id, artifact_bytes=ref.size_bytes))
+            session.add(
+                JobResult(
+                    job_id=job_id,
+                    ordinal=ordinal,
+                    summary=summary,
+                    artifact_id=ref.id,
+                    artifact_bytes=ref.size_bytes,
+                )
+            )
             row.completed += 1
             row.succeeded += int(summary["ok"])
             row.failed += int(not summary["ok"] and not summary["cancelled"])
@@ -115,17 +158,29 @@ class JobStore:
         binding = "job-results:" + job_id + ":" + str(limit)
         offset = decode_cursor(cursor, binding, self.signing_key)
         async with self.db.session() as session:
-            total = await session.scalar(select(func.count()).select_from(JobResult).where(JobResult.job_id == job_id))
-            rows = (await session.execute(select(JobResult.ordinal, JobResult.summary).where(
-                JobResult.job_id == job_id, JobResult.ordinal >= offset).order_by(JobResult.ordinal).limit(limit + 1))).all()
+            total = await session.scalar(
+                select(func.count()).select_from(JobResult).where(JobResult.job_id == job_id)
+            )
+            rows = (
+                await session.execute(
+                    select(JobResult.ordinal, JobResult.summary)
+                    .where(JobResult.job_id == job_id, JobResult.ordinal >= offset)
+                    .order_by(JobResult.ordinal)
+                    .limit(limit + 1)
+                )
+            ).all()
         selected = rows[:limit]
-        following = encode_cursor(selected[-1].ordinal + 1, binding, self.signing_key) if len(rows) > limit else None
+        following = (
+            encode_cursor(selected[-1].ordinal + 1, binding, self.signing_key) if len(rows) > limit else None
+        )
         return {"items": [dict(row.summary) for row in selected], "total": total, "next_cursor": following}
 
     async def get_result_ref(self, job_id, ordinal):
         async with self.db.session() as session:
             row = await session.get(JobResult, (job_id, ordinal))
-            return ArtifactRef(row.artifact_id, row.artifact_bytes, row.artifact_id, "durable") if row else None
+            return (
+                ArtifactRef(row.artifact_id, row.artifact_bytes, row.artifact_id, "durable") if row else None
+            )
 
     async def get_result(self, job_id, ordinal):
         ref = await self.get_result_ref(job_id, ordinal)
@@ -134,12 +189,19 @@ class JobStore:
     async def interrupt_unfinished(self):
         while True:
             async with self.db.locked() as session:
-                rows = (await session.scalars(select(JobRecord).where(
-                    JobRecord.status.in_(("queued", "running"))).limit(250))).all()
+                rows = (
+                    await session.scalars(
+                        select(JobRecord).where(JobRecord.status.in_(("queued", "running"))).limit(250)
+                    )
+                ).all()
                 if not rows:
                     return
                 for row in rows:
-                    row.status, row.error, row.updated_at = "interrupted", "Runtime restarted; operations were not replayed", now()
+                    row.status, row.error, row.updated_at = (
+                        "interrupted",
+                        "Runtime restarted; operations were not replayed",
+                        now(),
+                    )
                     row.version += 1
 
     async def prune(self, *, at=None, batch_limit=250):
@@ -147,8 +209,15 @@ class JobStore:
             raise ValueError("Invalid retention batch")
         cutoff = (at or now()) - timedelta(days=7)
         async with self.db.locked() as session:
-            ids = list((await session.scalars(select(JobRecord.id).where(
-                JobRecord.status.in_(TERMINAL), JobRecord.updated_at < cutoff).limit(batch_limit))).all())
+            ids = list(
+                (
+                    await session.scalars(
+                        select(JobRecord.id)
+                        .where(JobRecord.status.in_(TERMINAL), JobRecord.updated_at < cutoff)
+                        .limit(batch_limit)
+                    )
+                ).all()
+            )
             if ids:
                 await session.execute(delete(JobRecord).where(JobRecord.id.in_(ids)))
             return len(ids)

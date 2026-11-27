@@ -1,4 +1,7 @@
 """Administrator-only outbound settings; connectivity checks are advisory."""
+
+from typing import cast
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from . import outbound, outbound_ca
@@ -20,7 +23,7 @@ def public(value):
 def candidate(previous, data):
     value = dict(previous)
     if data.get("custom_ca_path") is not None:
-        raise HTTPException(422, "请通过文件上传配置自定义 CA")
+        raise HTTPException(422, "Please upload the custom CA as a file")
     for key, item in data.items():
         if key in {"custom_ca", "custom_ca_path"}:
             continue
@@ -28,7 +31,7 @@ def candidate(previous, data):
             continue
         value[key] = item
     if value["ssl_verify"] == "custom_ca" and not value.get("custom_ca_path"):
-        raise HTTPException(422, "请先上传有效的 PEM CA 文件")
+        raise HTTPException(422, "Please upload a valid PEM CA file first")
     return outbound.normalize_config(value)
 
 
@@ -45,19 +48,25 @@ async def update_proxy_settings(data: dict, request: Request, user=ADMIN):
         row = await session.get(SystemSetting, "outbound_proxy")
         previous = dict(outbound.DEFAULTS) if row is None else state.catalog.unseal(row.value)
         if "version" in data and data["version"] != previous["version"]:
-            raise HTTPException(409, "代理配置已更新，请重新加载后重试")
+            raise HTTPException(409, "The proxy configuration has been updated. Reload and try again")
         value = candidate(previous, data)
-        value["version"] = previous["version"] + 1
+        value["version"] = cast(int, previous["version"]) + 1
         sealed = state.catalog.seal(value)
         if row is None:
             session.add(SystemSetting(key="outbound_proxy", value=sealed))
         else:
             row.value = sealed
     invalidate_setting_cache(state.db, ["outbound_proxy"])
-    await state.logs.audit("settings.outbound_proxy.update", actor.id, {
-        "mode": value["mode"], "version": value["version"],
-        "changed_fields": [key for key in value if key != "version" and value[key] != previous[key]],
-    }, target_type="settings")
+    await state.logs.audit(
+        "settings.outbound_proxy.update",
+        actor.id,
+        {
+            "mode": value["mode"],
+            "version": value["version"],
+            "changed_fields": [key for key in value if key != "version" and value[key] != previous[key]],
+        },
+        target_type="settings",
+    )
     return public(value)
 
 
@@ -67,12 +76,18 @@ async def test_proxy_connection(data: dict, request: Request, user=ADMIN):
     await web_authorizer(request)()
     try:
         await outbound.validate_connection(value)
-        result = {"ok": True, "detail": "连接测试通过（仅供参考）"}
+        result = {"ok": True, "detail": "Connection test passed (for reference only)"}
     except outbound.ProxyDiagnosticError as exc:
-        result = {"ok": False, "detail": str(exc) + "；此结果仅供参考，不影响保存"}
+        result = {
+            "ok": False,
+            "detail": str(exc) + "; this result is for reference only and does not affect saving",
+        }
     except Exception as exc:  # noqa: BLE001 - diagnostics remain advisory and never expose raw errors
         # Environment proxy URLs and low-level exceptions may contain credentials.
-        result = {"ok": False, "detail": f"连接测试未完成（{type(exc).__name__}）；仅供参考，不影响保存"}
+        result = {
+            "ok": False,
+            "detail": f"Connection test did not complete ({type(exc).__name__}); for reference only, does not affect saving",
+        }
     await web_authorizer(request)()
     return result
 
@@ -80,7 +95,7 @@ async def test_proxy_connection(data: dict, request: Request, user=ADMIN):
 @router.post("/ca")
 async def upload_proxy_ca(data: dict, request: Request, user=ADMIN):
     if set(data) != {"pem"}:
-        raise HTTPException(422, "CA 上传只接受单个 PEM 文件")
+        raise HTTPException(422, "CA upload only accepts a single PEM file")
     await web_authorizer(request)()
     staged = outbound_ca.stage_ca(request.app.state, data["pem"])
     try:

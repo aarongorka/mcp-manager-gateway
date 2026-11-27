@@ -1,4 +1,5 @@
 """Credential ownership and sealed credential persistence."""
+
 import copy
 import time
 from typing import Literal
@@ -18,8 +19,7 @@ PERSONAL_AUTH_TYPES = frozenset((*STATIC_AUTH_FIELDS, "oauth"))
 
 def static_auth_configured(auth_type: str, auth: dict) -> bool:
     return auth.get("type") == auth_type and all(
-        isinstance(auth.get(field), str) and bool(auth[field])
-        for field in STATIC_AUTH_FIELDS[auth_type]
+        isinstance(auth.get(field), str) and bool(auth[field]) for field in STATIC_AUTH_FIELDS[auth_type]
     )
 
 
@@ -102,15 +102,9 @@ class CredentialStore:
 
         async def read(current):
             rows = await current.scalars(
-                select(SystemSetting).where(
-                    SystemSetting.key.startswith(prefix, autoescape=True)
-                )
+                select(SystemSetting).where(SystemSetting.key.startswith(prefix, autoescape=True))
             )
-            return {
-                item.key[len(prefix):]
-                for item in rows
-                if item.value and item.key[len(prefix):]
-            }
+            return {item.key[len(prefix) :] for item in rows if item.value and item.key[len(prefix) :]}
 
         if session is not None:
             return await read(session)
@@ -131,9 +125,7 @@ class CredentialStore:
         )
         if server_id is not None:
             statement = statement.where(
-                SystemSetting.key.startswith(
-                    f"credential:{server_id}:", autoescape=True
-                )
+                SystemSetting.key.startswith(f"credential:{server_id}:", autoescape=True)
             )
         await session.execute(statement)
 
@@ -141,15 +133,11 @@ class CredentialStore:
         """Delete new and legacy credentials for one exact MCP service."""
         await session.execute(
             delete(SystemSetting).where(
-                SystemSetting.key.startswith(
-                    f"credential:{server_id}:", autoescape=True
-                )
+                SystemSetting.key.startswith(f"credential:{server_id}:", autoescape=True)
             )
         )
         await session.execute(
-            delete(SystemSetting).where(
-                SystemSetting.key.startswith(f"oauth:{server_id}:", autoescape=True)
-            )
+            delete(SystemSetting).where(SystemSetting.key.startswith(f"oauth:{server_id}:", autoescape=True))
         )
 
     async def save_oauth_token(
@@ -183,30 +171,45 @@ class CredentialStore:
         from .oauth import token_expiry
         from .oauth_config import callback_uri, registration_matches
 
-        eligible = {row.id: row for row in rows
-                    if row.isolation == "user" and row.auth_type in PERSONAL_AUTH_TYPES}
+        eligible = {
+            row.id: row for row in rows if row.isolation == "user" and row.auth_type in PERSONAL_AUTH_TYPES
+        }
         if not eligible:
             return {}
         async with self.db.session() as session:
-            users = (await session.execute(
-                select(User.id, User.role, User.scope_mode, User.mcp_ids).where(User.disabled.is_(False))
-            )).all()
+            users = (
+                await session.execute(
+                    select(User.id, User.role, User.scope_mode, User.mcp_ids).where(User.disabled.is_(False))
+                )
+            ).all()
             allowed = {
-                identity: {user.id for user in users
-                           if user.role == "admin" or user.scope_mode == "all" or identity in user.mcp_ids}
+                identity: {
+                    user.id
+                    for user in users
+                    if user.role == "admin" or user.scope_mode == "all" or identity in user.mcp_ids
+                }
                 for identity in eligible
             }
-            settings = (await session.execute(
-                select(SystemSetting.key, SystemSetting.value).where(or_(*[
-                    SystemSetting.key.startswith(f"credential:{identity}:", autoescape=True)
-                    for identity in eligible
-                ]))
-            )).all()
+            settings = (
+                await session.execute(
+                    select(SystemSetting.key, SystemSetting.value).where(
+                        or_(
+                            *[
+                                SystemSetting.key.startswith(f"credential:{identity}:", autoescape=True)
+                                for identity in eligible
+                            ]
+                        )
+                    )
+                )
+            ).all()
         payloads = {identity: {} for identity in eligible}
         for key, value in settings:
             _, identity, owner = key.split(":", 2)
-            shared_oauth = (owner == "service" and eligible[identity].auth_type == "oauth"
-                            and eligible[identity].config_isolation != "user")
+            shared_oauth = (
+                owner == "service"
+                and eligible[identity].auth_type == "oauth"
+                and eligible[identity].config_isolation != "user"
+            )
             if value and (owner in allowed[identity] or shared_oauth):
                 payloads[identity][owner] = self.catalog.unseal(value)
 
@@ -216,22 +219,36 @@ class CredentialStore:
             personal = payloads[row.id].get(owner, {})
             if row.auth_type in STATIC_AUTH_FIELDS:
                 return static_auth_configured(row.auth_type, personal.get("auth_config", {}))
-            config_payload = personal if row.config_isolation == "user" else payloads[row.id].get("service", {})
+            config_payload = (
+                personal if row.config_isolation == "user" else payloads[row.id].get("service", {})
+            )
             config = config_payload.get("auth_config", {})
             token = personal.get("oauth_token", {})
             registration = personal.get("oauth_token_client") or (
-                personal.get("oauth_registration", {}) if personal.get("oauth_registration_private")
-                else config_payload.get("oauth_registration", {}))
+                personal.get("oauth_registration", {})
+                if personal.get("oauth_registration_private")
+                else config_payload.get("oauth_registration", {})
+            )
             # Resource changes clear registration in persist_config; listing never opens service configs.
             resource = registration.get("resource", "")
             registered = registration_matches(
-                registration, config, resource, callback_uri(self.catalog.config.public_url, config))
-            configured_client = (bool(registration.get("auth", {}).get("client_id")) if registered else
-                all(isinstance(config.get(key), str) and config[key]
-                    for key in ("authorization_url", "token_url", "client_id")))
-            return bool(config.get("type") == "oauth" and configured_client and token.get("access_token")
-                        and personal.get("oauth_state", {}).get("status") != "needs_reauth"
-                        and (token.get("refresh_token") or token_expiry(token) > checked_at))
+                registration, config, resource, callback_uri(self.catalog.config.public_url, config)
+            )
+            configured_client = (
+                bool(registration.get("auth", {}).get("client_id"))
+                if registered
+                else all(
+                    isinstance(config.get(key), str) and config[key]
+                    for key in ("authorization_url", "token_url", "client_id")
+                )
+            )
+            return bool(
+                config.get("type") == "oauth"
+                and configured_client
+                and token.get("access_token")
+                and personal.get("oauth_state", {}).get("status") != "needs_reauth"
+                and (token.get("refresh_token") or token_expiry(token) > checked_at)
+            )
 
         return {
             identity: {
@@ -260,8 +277,11 @@ class CredentialStore:
             return result
 
         owner = credential_owner(row.isolation, user_id)
-        personal = (await self._load(session, row.id, owner) if session is not None
-                    else await self.load(row.id, owner))
+        personal = (
+            await self._load(session, row.id, owner)
+            if session is not None
+            else await self.load(row.id, owner)
+        )
         if auth_type in STATIC_AUTH_FIELDS:
             configured = static_auth_configured(auth_type, personal.get("auth_config", {}))
             if not configured:
@@ -269,8 +289,11 @@ class CredentialStore:
         else:
             ownership = config_isolation(config)
             config_payload = (
-                personal if ownership == "user" else (
-                    await self._load(session, row.id, "service") if session is not None
+                personal
+                if ownership == "user"
+                else (
+                    await self._load(session, row.id, "service")
+                    if session is not None
                     else await self.load(row.id, "service")
                 )
             )
@@ -282,7 +305,11 @@ class CredentialStore:
             if personal.get("oauth_state", {}).get("status") == "needs_reauth":
                 return result | {"state": "needs_reauth", "auth_status": auth_status, "action": "authorize"}
             if not personal.get("oauth_token", {}).get("access_token"):
-                return result | {"state": "pending_authorization", "auth_status": auth_status, "action": "authorize"}
+                return result | {
+                    "state": "pending_authorization",
+                    "auth_status": auth_status,
+                    "action": "authorize",
+                }
             if auth_status == "expired":
                 return result | {"state": "expired", "auth_status": auth_status, "action": "authorize"}
 
@@ -341,31 +368,29 @@ class CredentialStore:
         auth_config = {
             key: copy.deepcopy(value)
             for key, value in auth.items()
-            if key not in OAUTH_TOKEN_FIELDS
-            and key not in {"config_isolation", "granted_scope"}
+            if key not in OAUTH_TOKEN_FIELDS and key not in {"config_isolation", "granted_scope"}
         }
-        oauth_token = {
-            key: copy.deepcopy(value)
-            for key, value in auth.items()
-            if key in OAUTH_TOKEN_FIELDS
-        }
+        oauth_token = {key: copy.deepcopy(value) for key, value in auth.items() if key in OAUTH_TOKEN_FIELDS}
         if "granted_scope" in auth:
             oauth_token["scope"] = copy.deepcopy(auth["granted_scope"])
         elif oauth_token and "scope" in auth and auth["scope"] not in ("user", "service"):
             oauth_token["scope"] = copy.deepcopy(auth["scope"])
             auth_config.pop("scope", None)
 
-        payloads = {
-            owner: await self._load(session, row.id, owner)
-            for owner in {config_owner, token_owner}
-        }
+        payloads = {owner: await self._load(session, row.id, owner) for owner in {config_owner, token_owner}}
         old_config = payloads[config_owner].get("auth_config")
         old_resource = self.catalog.unseal(row.config).get("url", "") if row.config else ""
         from .oauth_config import comparable_settings
 
-        changed = (old_config is not None and comparable_settings(old_config) != comparable_settings(auth_config)) or bool(old_resource) and old_resource != full_config.get("url", "")
+        changed = (
+            (old_config is not None and comparable_settings(old_config) != comparable_settings(auth_config))
+            or bool(old_resource)
+            and old_resource != full_config.get("url", "")
+        )
         if changed:
-            affected = await self.owners(row.id, session=session) if config_owner == "service" else {token_owner}
+            affected = (
+                await self.owners(row.id, session=session) if config_owner == "service" else {token_owner}
+            )
             for owner in affected | {config_owner, token_owner}:
                 item = payloads.setdefault(owner, await self._load(session, row.id, owner))
                 item.pop("oauth_token", None)
@@ -383,11 +408,7 @@ class CredentialStore:
             payloads[token_owner].pop("auth_config", None)
         for owner, payload in payloads.items():
             await self.write(session, row.id, owner, payload)
-        if (
-            row.isolation in {"service", "session"}
-            and new_isolation == "user"
-            and ownership == "user"
-        ):
+        if row.isolation in {"service", "session"} and new_isolation == "user" and ownership == "user":
             await session.flush()
             await self.write(session, row.id, "service", {})
 
@@ -398,7 +419,9 @@ class CredentialStore:
         config = self.catalog.unseal(row.config)
         auth = config.get("auth", {"type": "none"})
         auth_type = auth.get("type", "none")
-        if auth_type not in PERSONAL_AUTH_TYPES or (auth_type in {"basic", "api_key"} and row.isolation != "user"):
+        if auth_type not in PERSONAL_AUTH_TYPES or (
+            auth_type in {"basic", "api_key"} and row.isolation != "user"
+        ):
             return config
 
         owner = credential_owner(row.isolation, user_id)
@@ -426,15 +449,9 @@ class CredentialStore:
         ownership = config_isolation(config)
         config_owner = owner if row.isolation == "user" and ownership == "user" else "service"
         config_payload = await self._load(session, row.id, config_owner)
-        token_payload = (
-            config_payload
-            if config_owner == owner
-            else await self._load(session, row.id, owner)
-        )
+        token_payload = config_payload if config_owner == owner else await self._load(session, row.id, owner)
         auth_config = config_payload.get("auth_config")
-        if not auth_config and any(
-            key in auth for key in ("authorization_url", "token_url", "client_id")
-        ):
+        if not auth_config and any(key in auth for key in ("authorization_url", "token_url", "client_id")):
             auth_config = {
                 key: copy.deepcopy(value)
                 for key, value in auth.items()

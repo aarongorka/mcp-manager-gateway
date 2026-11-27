@@ -1,4 +1,5 @@
 """Validated storage budgets; age retention stays in the existing calls/audit settings."""
+
 import math
 
 STORAGE_POLICY_KEY = "storage_governance"
@@ -62,11 +63,17 @@ def normalize_storage_policy(value):
         if type(number) is not int or not minimum <= number <= maximum:
             raise ValueError(f"{key} must be an integer from {minimum} to {maximum}")
     percent = result["min_free_percent"]
-    if (isinstance(percent, bool) or not isinstance(percent, (int, float))
-            or not math.isfinite(percent) or not 0 <= percent <= 95):
+    if (
+        isinstance(percent, bool)
+        or not isinstance(percent, (int, float))
+        or not math.isfinite(percent)
+        or not 0 <= percent <= 95
+    ):
         raise ValueError("min_free_percent must be finite and from 0 to 95")
-    if (result["durable_reserve_bytes"] > result["staging_bytes"]
-            or result["durable_reserve_slots"] > result["staging_slots"]):
+    if (
+        result["durable_reserve_bytes"] > result["staging_bytes"]
+        or result["durable_reserve_slots"] > result["staging_slots"]
+    ):
         raise ValueError("Durable staging reserve must fit inside the staging budget")
     if result["wal_stop_bytes"] < result["wal_warn_bytes"]:
         raise ValueError("WAL stop threshold must be at least its warning threshold")

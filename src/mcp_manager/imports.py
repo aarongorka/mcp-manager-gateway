@@ -3,6 +3,7 @@
 Source files never become the gateway's live configuration. Only explicitly
 committed normalized entries are stored in its own encrypted catalog.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -11,12 +12,11 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
-import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import yaml
 
@@ -24,15 +24,41 @@ from .transports import validate_config
 
 CHANNELS = {"generic", "codex", "claude", "dsh"}
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
-META = {"name", "slug", "description", "tags", "transport", "type", "mode", "isolation",
-        "enabled", "disabled", "tier", "id", "notes", "serverName"}
-DSH_STATE = {"tools", "disabledTools", "rawConfig", "managed", "registeredAt", "lastLoadAt",
-             "lastSyncAt", "systemEntryId", "serverVersion", "serverTitle", "lastError"}
+META = {
+    "name",
+    "slug",
+    "description",
+    "tags",
+    "transport",
+    "type",
+    "mode",
+    "isolation",
+    "enabled",
+    "disabled",
+    "tier",
+    "id",
+    "notes",
+    "serverName",
+}
+DSH_STATE = {
+    "tools",
+    "disabledTools",
+    "rawConfig",
+    "managed",
+    "registeredAt",
+    "lastLoadAt",
+    "lastSyncAt",
+    "systemEntryId",
+    "serverVersion",
+    "serverTitle",
+    "lastError",
+}
 
 
 @dataclass(frozen=True)
 class CordisScript:
     """An inert marker: Cordis JavaScript is never evaluated by this importer."""
+
     tag: str
 
 
@@ -101,8 +127,12 @@ def _dsh_entries(value):
                 if isinstance(entry, dict) and entry.get("name") == "@deepseek-ai/dsh-mcp-client":
                     config = entry.get("config", {})
                     if isinstance(config, dict):
-                        found.append((str(config.get("serverName", entry.get("id", ""))),
-                                      dict(config, disabled=entry.get("disabled", False))))
+                        found.append(
+                            (
+                                str(config.get("serverName", entry.get("id", ""))),
+                                dict(config, disabled=entry.get("disabled", False)),
+                            )
+                        )
         return found
     return None
 
@@ -144,8 +174,7 @@ def _source(data, channel):
             for name, raw in _mapping(config.get("mcpServers", {})):
                 # Preserve same-named servers from distinct project scopes.
                 if isinstance(raw, dict):
-                    raw = dict(raw, name=name + " · " + project,
-                               slug=slug_for(name + "@" + project))
+                    raw = dict(raw, name=name + " · " + project, slug=slug_for(name + "@" + project))
                 found.append((name, raw))
         return found
     return _mapping(data.get("mcpServers", data.get("mcp_servers", data)))
@@ -158,25 +187,40 @@ def normalize_import(data, channel="generic"):
         source = _source(data, channel)
     except (ValueError, TypeError, yaml.YAMLError, RecursionError) as exc:
         # Parser errors can contain source snippets; return a location, never raw secrets.
-        return {"items": [], "errors": [{"name": "", "error": "配置解析失败：" + type(exc).__name__
-                                          + ("，请检查配置格式或导入渠道" if not isinstance(exc, ValueError)
-                                             else "，请检查配置格式、大小或导入渠道")}]}
+        return {
+            "items": [],
+            "errors": [
+                {
+                    "name": "",
+                    "error": "Failed to parse configuration: "
+                    + type(exc).__name__
+                    + (
+                        ", check the configuration format or import source"
+                        if not isinstance(exc, ValueError)
+                        else ", check the configuration format, size or import source"
+                    ),
+                }
+            ],
+        }
     for name, raw in source:
         try:
             if not isinstance(raw, dict):
                 raise TypeError("Service entry must be an object")
             script = _script_path(raw)
             if script:
-                raise ValueError(script + " 使用 Cordis !js 表达式，请改为静态值或环境变量引用后导入")
+                raise ValueError(
+                    script
+                    + " uses a Cordis !js expression. Change it to a static value or environment variable reference before importing"
+                )
             item = copy.deepcopy(raw)
             if "config" in item and not isinstance(item["config"], dict):
                 raise ValueError("config must be an object")
             extension = item.get("config", {})
             if extension.get("format") == "mmg-v1":
                 connection = {k: v for k, v in item.items() if k not in META and k != "config"}
-                config = copy.deepcopy({**connection, **{
-                    k: v for k, v in extension.items() if k not in META and k != "format"
-                }})
+                config = copy.deepcopy(
+                    {**connection, **{k: v for k, v in extension.items() if k not in META and k != "format"}}
+                )
                 item.update({k: v for k, v in extension.items() if k in META})
             else:
                 config = copy.deepcopy(item.get("config", {k: v for k, v in item.items() if k not in META}))
@@ -191,11 +235,19 @@ def normalize_import(data, channel="generic"):
                 if "timeout" in config:
                     config["call_timeout"] = float(config.pop("timeout")) / 1000
             transport = item.get("transport", item.get("type")) or (
-                "stdio" if config.get("command") else "streamable-http")
-            transport = {"http": "streamable-http", "streamableHttp": "streamable-http",
-                         "streamable_http": "streamable-http"}.get(transport, transport)
-            for old, new in (("startup_timeout_sec", "startup_timeout"), ("tool_timeout_sec", "call_timeout"),
-                             ("http_headers", "headers"), ("env_http_headers", "env_headers")):
+                "stdio" if config.get("command") else "streamable-http"
+            )
+            transport = {
+                "http": "streamable-http",
+                "streamableHttp": "streamable-http",
+                "streamable_http": "streamable-http",
+            }.get(transport, transport)
+            for old, new in (
+                ("startup_timeout_sec", "startup_timeout"),
+                ("tool_timeout_sec", "call_timeout"),
+                ("http_headers", "headers"),
+                ("env_http_headers", "env_headers"),
+            ):
                 if old in config:
                     config[new] = config.pop(old)
             if "startup_timeout_ms" in config:
@@ -215,7 +267,9 @@ def normalize_import(data, channel="generic"):
             if not 1 <= len(name) <= 128:
                 raise ValueError("Service name must contain 1–128 characters")
             disabled = item.get("disabled") is True or item.get("enabled") is False
-            mode = item.get("mode", {"on-demand": "lazy"}.get(item.get("tier"), item.get("tier", "lazy")))
+            mode = item.get(
+                "mode", {"on-demand": "lazy"}.get(cast(str, item.get("tier")), item.get("tier", "lazy"))
+            )
             if disabled:
                 mode = "disabled"
             isolation = item.get("isolation", "service")
@@ -223,9 +277,17 @@ def normalize_import(data, channel="generic"):
                 raise ValueError("Invalid lifecycle policy")
             validate_config(transport, config)
             values = {k: item[k] for k in ("description", "tags") if k in item}
-            items.append(values | {"name": name, "slug": slug_for(str(item.get("slug") or name)),
-                                   "transport": transport, "config": config,
-                                   "mode": mode, "isolation": isolation})
+            items.append(
+                values
+                | {
+                    "name": name,
+                    "slug": slug_for(str(item.get("slug") or name)),
+                    "transport": transport,
+                    "config": config,
+                    "mode": mode,
+                    "isolation": isolation,
+                }
+            )
         except (ValueError, TypeError, KeyError, RecursionError) as exc:
             errors.append({"name": name, "error": str(exc)})
     return {"items": items, "errors": errors}
@@ -241,8 +303,10 @@ def export_entry(service, config):
     entry["type"] = "http" if service["transport"] == "streamable-http" else service["transport"]
     entry["config"] = {
         **{k: copy.deepcopy(v) for k, v in config.items() if k not in connection_keys},
-        **{k: copy.deepcopy(service[k]) for k in
-           ("name", "slug", "description", "tags", "transport", "mode", "isolation")},
+        **{
+            k: copy.deepcopy(service[k])
+            for k in ("name", "slug", "description", "tags", "transport", "mode", "isolation")
+        },
         "format": "mmg-v1",
     }
     return entry
@@ -251,8 +315,15 @@ def export_entry(service, config):
 def fingerprint(item):
     config = copy.deepcopy(item["config"])
     # Defaults and runtime tuning do not identify a different downstream service.
-    for key in ("startup_timeout", "call_timeout", "stop_timeout", "queue_timeout", "concurrency",
-                "idle_seconds", "source_auth"):
+    for key in (
+        "startup_timeout",
+        "call_timeout",
+        "stop_timeout",
+        "queue_timeout",
+        "concurrency",
+        "idle_seconds",
+        "source_auth",
+    ):
         config.pop(key, None)
     for key in ("args", "env", "headers", "env_headers", "env_vars"):
         if not config.get(key):
@@ -262,8 +333,11 @@ def fingerprint(item):
     if config.get("verify_tls", True):
         config.pop("verify_tls", None)
     # Auth, environment, request mapping, isolation and tool restrictions remain significant.
-    return hashlib.sha256(json.dumps([item["transport"], item.get("isolation", "service"), config],
-                                    sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(
+            [item["transport"], item.get("isolation", "service"), config], sort_keys=True, ensure_ascii=False
+        ).encode()
+    ).hexdigest()
 
 
 def deduplicate(items, existing):
@@ -272,7 +346,13 @@ def deduplicate(items, existing):
     for item in items:
         key = fingerprint(item)
         if key in seen:
-            duplicates.append({"name": item["name"], "existing_name": seen[key], "reason": "相同连接配置"})
+            duplicates.append(
+                {
+                    "name": item["name"],
+                    "existing_name": seen[key],
+                    "reason": "Identical connection configuration",
+                }
+            )
         else:
             kept.append(item)
             seen[key] = item["name"]
@@ -291,28 +371,16 @@ def source_paths(channel):
         return list(dict.fromkeys(paths))
     if channel == "dsh":
         root = Path(os.environ.get("DSH_HOME", home / ".dsh")).expanduser()
-        return [root / "skill-mcp-manager" / "registry.json",
-                *sorted((root / "profiles").glob("*/cordis.patch.yml"))[:64]]
+        return [
+            root / "skill-mcp-manager" / "registry.json",
+            *sorted((root / "profiles").glob("*/cordis.patch.yml"))[:64],
+        ]
     return []
 
 
 def _read_source(path):
-    # Optional trusted Node channel on managed-encryption Windows hosts. Fixed
-    # code + argv, never a shell command or an arbitrary Web-supplied file path.
-    node = shutil.which("node") if sys.platform == "win32" else None
-    if node:
-        script = """const fs=require('fs');const p=process.argv[1];
-if(fs.statSync(p).size>67108864)process.exit(2);
-const s=fs.readFileSync(p,'utf8');if(Buffer.byteLength(s)>4194304)process.exit(2);
-process.stdout.write(s);"""
-        result = subprocess.run([node, "-e", script, str(path)], capture_output=True, timeout=10, check=False,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if result.returncode:
-            raise ValueError("无法读取配置文件；请使用文件上传或粘贴")
-        content = result.stdout.decode("utf-8-sig")
-    else:
-        with path.open("rb") as source:
-            content = source.read(MAX_SOURCE_BYTES + 1).decode("utf-8-sig")
+    with path.open("rb") as source:
+        content = source.read(MAX_SOURCE_BYTES + 1).decode("utf-8-sig")
     if len(content.encode("utf-8")) > MAX_SOURCE_BYTES:
         raise ValueError("Configuration exceeds 4 MiB")
     return content
@@ -328,7 +396,17 @@ async def scan_sources(channel):
             content = await asyncio.to_thread(_read_source, path)
             sources.append({"path": str(path), "content": content})
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            errors.append({"path": str(path), "error": "配置读取失败，请上传文件或粘贴原配置"})
+            errors.append(
+                {
+                    "path": str(path),
+                    "error": "Failed to read the configuration. Upload the file or paste the original configuration",
+                }
+            )
     if not sources and not errors:
-        errors.append({"path": "", "error": "未找到此渠道的默认配置；可上传文件或粘贴原配置"})
+        errors.append(
+            {
+                "path": "",
+                "error": "No default configuration found for this source; upload a file or paste the original configuration",
+            }
+        )
     return {"sources": sources, "errors": errors}

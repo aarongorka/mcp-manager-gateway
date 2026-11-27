@@ -1,9 +1,11 @@
 """POSIX stdio transport whose shutdown always cleans the entire process group."""
+
 import asyncio
 import os
 import signal
 import sys
 from contextlib import asynccontextmanager, suppress
+from typing import cast
 
 import anyio
 from mcp.shared.message import SessionMessage
@@ -69,13 +71,13 @@ async def close_group(process):
     # A descendant may keep stdout open, so process.wait() alone is not an exit probe.
     deadline = asyncio.get_running_loop().time() + 2
     while process.returncode is None and asyncio.get_running_loop().time() < deadline:
-        await asyncio.sleep(.01)
+        await asyncio.sleep(0.01)
     # Always clean the group, including when its original leader exited gracefully.
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGTERM)
     deadline = asyncio.get_running_loop().time() + 2
     while group_alive(process.pid) and asyncio.get_running_loop().time() < deadline:
-        await asyncio.sleep(.01)
+        await asyncio.sleep(0.01)
     if group_alive(process.pid):
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
@@ -86,21 +88,31 @@ async def close_group(process):
 @asynccontextmanager
 async def posix_stdio(parameters, *, max_message_bytes=8 * 1024 * 1024):
     process = await asyncio.create_subprocess_exec(
-        parameters.command, *parameters.args, stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=sys.stderr, start_new_session=True,
-        cwd=parameters.cwd, env=_build_env(parameters.env))
+        parameters.command,
+        *parameters.args,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=sys.stderr,
+        start_new_session=True,
+        cwd=parameters.cwd,
+        env=_build_env(parameters.env),
+    )
     to_client, incoming = anyio.create_memory_object_stream(0)
     outgoing, from_client = anyio.create_memory_object_stream(0)
 
     async def reader():
         buffer = BoundedMessageBuffer(
-            max_bytes=max_message_bytes, encoding=parameters.encoding, errors=parameters.encoding_error_handler
+            max_bytes=max_message_bytes,
+            encoding=parameters.encoding,
+            errors=parameters.encoding_error_handler,
         )
         try:
-            while chunk := await process.stdout.read(65536):
+            while chunk := await cast(asyncio.StreamReader, process.stdout).read(65536):
                 for line in buffer.feed(chunk):
                     try:
-                        value = await asyncio.to_thread(jsonrpc_message_adapter.validate_json, line, by_name=False)
+                        value = await asyncio.to_thread(
+                            jsonrpc_message_adapter.validate_json, line, by_name=False
+                        )
                         message = SessionMessage(value)
                     except ValueError as exc:
                         message = exc
@@ -117,8 +129,10 @@ async def posix_stdio(parameters, *, max_message_bytes=8 * 1024 * 1024):
         try:
             async for message in from_client:
                 value = message.message.model_dump_json(by_alias=True, exclude_unset=True) + "\n"
-                process.stdin.write(value.encode(parameters.encoding, errors=parameters.encoding_error_handler))
-                await process.stdin.drain()
+                cast(asyncio.StreamWriter, process.stdin).write(
+                    value.encode(parameters.encoding, errors=parameters.encoding_error_handler)
+                )
+                await cast(asyncio.StreamWriter, process.stdin).drain()
         except (anyio.BrokenResourceError, anyio.ClosedResourceError, ConnectionError):
             await to_client.aclose()
 

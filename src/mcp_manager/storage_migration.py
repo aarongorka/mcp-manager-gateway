@@ -1,4 +1,5 @@
 """Resumable, offline migration from main cache tables into the single derived DB."""
+
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +13,7 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 from alembic import command
@@ -26,14 +28,34 @@ from .storage_async import run_blocking
 
 LAYOUT_KEY = "_storage_layout"
 FORMAT_VERSION = 2
-CACHE_TABLES = ("artifact_objects", "catalog_generations", "catalog_heads",
-                "catalog_entries", "catalog_terms", "embedding_vectors")
-DROP_ORDER = ("embedding_vectors", "catalog_terms", "catalog_entries",
-              "catalog_heads", "catalog_generations", "artifact_objects")
+CACHE_TABLES = (
+    "artifact_objects",
+    "catalog_generations",
+    "catalog_heads",
+    "catalog_entries",
+    "catalog_terms",
+    "embedding_vectors",
+)
+DROP_ORDER = (
+    "embedding_vectors",
+    "catalog_terms",
+    "catalog_entries",
+    "catalog_heads",
+    "catalog_generations",
+    "artifact_objects",
+)
 HEALTH_FIELDS = {
-    "startup_failure_count", "runtime_status", "last_startup_error_code", "last_startup_error",
-    "last_startup_failure_at", "last_refresh_error", "last_refresh_error_code",
-    "last_refresh_failure_at", "cache_error", "cache_error_code", "cache_stale",
+    "startup_failure_count",
+    "runtime_status",
+    "last_startup_error_code",
+    "last_startup_error",
+    "last_startup_failure_at",
+    "last_refresh_error",
+    "last_refresh_error_code",
+    "last_refresh_failure_at",
+    "cache_error",
+    "cache_error_code",
+    "cache_stale",
 }
 
 
@@ -119,8 +141,11 @@ def _selection(tables, name):
         return table.c.generation_id.in_(active)
     if name == "artifact_objects":
         entries, vectors = tables["catalog_entries"], tables["embedding_vectors"]
-        refs = select(entries.c.artifact_id).where(entries.c.generation_id.in_(active)).union(
-            select(vectors.c.artifact_id).where(vectors.c.generation_id.in_(active)))
+        refs = (
+            select(entries.c.artifact_id)
+            .where(entries.c.generation_id.in_(active))
+            .union(select(vectors.c.artifact_id).where(vectors.c.generation_id.in_(active)))
+        )
         return table.c.id.in_(refs)
     return None
 
@@ -136,14 +161,19 @@ async def _backup(db, receipt, tables):
             temporary = folder / "main.sqlite.tmp"
             source = db.engine.url.database
             if source and source != ":memory:":
+
                 def copy():
-                    with (contextlib.closing(sqlite3.connect(Path(source).resolve().as_uri() + "?mode=ro",
-                                                            uri=True)) as original,
-                          contextlib.closing(sqlite3.connect(temporary)) as target):
+                    with (
+                        contextlib.closing(
+                            sqlite3.connect(Path(source).resolve().as_uri() + "?mode=ro", uri=True)
+                        ) as original,
+                        contextlib.closing(sqlite3.connect(temporary)) as target,
+                    ):
                         original.backup(target)
                         if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                             raise RuntimeError("Storage backup integrity verification failed")
                     os.replace(temporary, destination)
+
                 await asyncio.to_thread(copy)
             else:
                 async with db.engine.connect() as connection:
@@ -156,6 +186,7 @@ async def _backup(db, receipt, tables):
                 os.replace(temporary, destination)
         return (relative / "main.sqlite").as_posix()
     from .storage_backup import write_logical_backup
+
     destination = folder / "main.jsonl"
     evidence = await write_logical_backup(db.engine, tables, destination, run_id=receipt["run_id"])
     receipt["backup_sha256"] = evidence["sha256"]
@@ -181,21 +212,28 @@ async def _copy_legacy_tables(db, tables, receipt):
                     await insert_term_rows(session, rows)
                 else:
                     await session.execute(insert(target).on_conflict_do_nothing(), rows)
-            receipt["progress"] = {"table": name, "last_key": [
-                portable(rows[-1][column.key]) for column in source.primary_key.columns]}
+            receipt["progress"] = {
+                "table": name,
+                "last_key": [portable(rows[-1][column.key]) for column in source.primary_key.columns],
+            }
             await _save(db, receipt)
     # Ensure a ready source does not advertise rows which never existed.
     async with db.derived.session() as session:
         actual = {}
-        for generation, kind, count in (await session.execute(select(
-                CatalogEntry.generation_id, CatalogEntry.kind, func.count()).group_by(
-                    CatalogEntry.generation_id, CatalogEntry.kind))).all():
+        for generation, kind, count in (
+            await session.execute(
+                select(CatalogEntry.generation_id, CatalogEntry.kind, func.count()).group_by(
+                    CatalogEntry.generation_id, CatalogEntry.kind
+                )
+            )
+        ).all():
             actual.setdefault(generation, {})[kind] = count
         generations = list((await session.scalars(select(CatalogGeneration))).all())
         for generation in generations:
             if generation.status == "ready" and any(
-                    (generation.counts or {}).get(kind, 0) != actual.get(generation.id, {}).get(kind, 0)
-                    for kind in ("tools", "resources", "prompts", "templates")):
+                (generation.counts or {}).get(kind, 0) != actual.get(generation.id, {}).get(kind, 0)
+                for kind in ("tools", "resources", "prompts", "templates")
+            ):
                 raise RuntimeError("Legacy catalog counts do not match stored definitions")
     return generations
 
@@ -208,8 +246,10 @@ async def _copy_object(db, identity, size, namespace):
     base = db.settings.data_dir / "objects"
     target = base / namespace / "sha256" / identity[:2] / identity[2:4] / (identity + ".json")
     candidates = [target, base / identity[:2] / (identity + ".json")]
-    candidates += [base / role / "sha256" / identity[:2] / identity[2:4] / (identity + ".json")
-                   for role in ("cache", "durable")]
+    candidates += [
+        base / role / "sha256" / identity[:2] / identity[2:4] / (identity + ".json")
+        for role in ("cache", "durable")
+    ]
 
     def copy():
         source = next((path for path in candidates if path.is_file()), None)
@@ -243,6 +283,7 @@ async def _copy_object(db, identity, size, namespace):
 async def _copy_objects(db, tables):
     from .catalog_types import ArtifactRef
     from .object_inventory import ObjectInventory
+
     inventory = await asyncio.to_thread(ObjectInventory, db.settings.data_dir)
     for name in ("job_results", "proposal_test_entries", "catalog_entries", "embedding_vectors"):
         table = tables[name]
@@ -251,8 +292,13 @@ async def _copy_objects(db, tables):
         async for rows in _batches(db.engine, table, where=where):
             for row in rows:
                 await _copy_object(db, row["artifact_id"], row["artifact_bytes"], namespace)
-            await asyncio.to_thread(inventory.register_many, [
-                ArtifactRef(row["artifact_id"], row["artifact_bytes"], row["artifact_id"], namespace) for row in rows])
+            await asyncio.to_thread(
+                inventory.register_many,
+                [
+                    ArtifactRef(row["artifact_id"], row["artifact_bytes"], row["artifact_id"], namespace)
+                    for row in rows
+                ],
+            )
     for namespace in ("cache", "durable"):
         while not (await asyncio.to_thread(inventory.scan_next, namespace))["complete"]:
             await asyncio.sleep(0)
@@ -265,13 +311,20 @@ def _target_query(name):
 
     if name != "catalog_terms":
         return DerivedBase.metadata.tables[name]
-    return select(
-        CatalogGeneration.id.label("generation_id"), CatalogEntry.id.label("entry_id"),
-        CatalogWord.term_hash.label("term_hash"), CatalogWord.term.label("term"),
-        CatalogTerm.frequency.label("frequency"),
-    ).select_from(CatalogTerm).join(CatalogGeneration, CatalogGeneration.index_id == CatalogTerm.generation_id
-        ).join(CatalogEntry, CatalogEntry.index_id == CatalogTerm.entry_id
-        ).join(CatalogWord, CatalogWord.id == CatalogTerm.term_id).subquery()
+    return (
+        select(
+            CatalogGeneration.id.label("generation_id"),
+            CatalogEntry.id.label("entry_id"),
+            CatalogWord.term_hash.label("term_hash"),
+            CatalogWord.term.label("term"),
+            CatalogTerm.frequency.label("frequency"),
+        )
+        .select_from(CatalogTerm)
+        .join(CatalogGeneration, CatalogGeneration.index_id == CatalogTerm.generation_id)
+        .join(CatalogEntry, CatalogEntry.index_id == CatalogTerm.entry_id)
+        .join(CatalogWord, CatalogWord.id == CatalogTerm.term_id)
+        .subquery()
+    )
 
 
 async def _digest(engine, selectable, columns, *, where=None, keys=None):
@@ -314,13 +367,23 @@ async def _controls(db, receipt):
     async for rows in _batches(db.engine, User.__table__):
         owners.extend(row["id"] for row in rows)
         async with db.derived.locked() as session:
-            await session.execute(text("INSERT INTO storage_migration_owners(hash,owner) VALUES(:hash,:owner)"),
-                [{"hash": hashlib.sha256(owner.encode()).hexdigest()[:24], "owner": owner} for owner in owners])
+            await session.execute(
+                text("INSERT INTO storage_migration_owners(hash,owner) VALUES(:hash,:owner)"),
+                [
+                    {"hash": hashlib.sha256(owner.encode()).hexdigest()[:24], "owner": owner}
+                    for owner in owners
+                ],
+            )
         owners.clear()
     if owners:
         async with db.derived.locked() as session:
-            await session.execute(text("INSERT INTO storage_migration_owners(hash,owner) VALUES(:hash,:owner)"),
-                [{"hash": hashlib.sha256(owner.encode()).hexdigest()[:24], "owner": owner} for owner in owners])
+            await session.execute(
+                text("INSERT INTO storage_migration_owners(hash,owner) VALUES(:hash,:owner)"),
+                [
+                    {"hash": hashlib.sha256(owner.encode()).hexdigest()[:24], "owner": owner}
+                    for owner in owners
+                ],
+            )
     path = db.settings.data_dir / "cache" / "catalog.jsonl"
     if path.exists():
         with path.open("rb") as stream:
@@ -338,44 +401,79 @@ async def _controls(db, receipt):
                     raise RuntimeError("Invalid legacy cache key")  # noqa: TRY004 - corrupt persisted evidence, not caller type
                 async with db.derived.locked() as session:
                     if value is None:
-                        await session.execute(text("DELETE FROM storage_migration_health WHERE key=:key"), {"key": key})
+                        await session.execute(
+                            text("DELETE FROM storage_migration_health WHERE key=:key"), {"key": key}
+                        )
                     elif isinstance(value, dict):
                         data = value.get("data", {})
                         health = {field: data[field] for field in HEALTH_FIELDS if field in data}
-                        await session.execute(text("""INSERT INTO storage_migration_health VALUES(:key,:revision,:health)
+                        await session.execute(
+                            text("""INSERT INTO storage_migration_health VALUES(:key,:revision,:health)
                             ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,health=excluded.health"""),
-                            {"key": key, "revision": value.get("revision"), "health": strict_json_dumps(health)})
+                            {
+                                "key": key,
+                                "revision": value.get("revision"),
+                                "health": strict_json_dumps(health),
+                            },
+                        )
     folder = db.settings.data_dir / "backups" / "storage" / receipt["run_id"]
     folder.mkdir(parents=True, exist_ok=True)
     destination, temporary = folder / "controls.jsonl", folder / "controls.jsonl.tmp"
     stamp = datetime.now(UTC).isoformat()
 
     def control(scope, health):
-        return {"scope_key": scope_key(scope), "server_id": scope.server_id, "owner": scope.owner,
-                "revision": scope.revision, "credential_generation": scope.credential_generation,
-                "epoch": 0, "refresh_fence": 0, "result_sequence": 0, "success_sequence": 0,
-                "receipt": {}, "health": health, "updated_at": stamp}
+        return {
+            "scope_key": scope_key(scope),
+            "server_id": scope.server_id,
+            "owner": scope.owner,
+            "revision": scope.revision,
+            "credential_generation": scope.credential_generation,
+            "epoch": 0,
+            "refresh_fence": 0,
+            "result_sequence": 0,
+            "success_sequence": 0,
+            "receipt": {},
+            "health": health,
+            "updated_at": stamp,
+        }
 
     with temporary.open("w", encoding="utf-8", newline="\n") as output:
         current = select(CatalogHead.generation_id).where(CatalogHead.generation_id.is_not(None))
-        async for rows in _batches(db.derived.engine, CatalogGeneration.__table__,
-                                   where=CatalogGeneration.id.in_(current)):
+        async for rows in _batches(
+            db.derived.engine, CatalogGeneration.__table__, where=CatalogGeneration.id.in_(current)
+        ):
             for row in rows:
                 cache_key = row["server_id"] + "-" + hashlib.sha256(row["owner"].encode()).hexdigest()[:24]
                 async with db.derived.locked() as session:
-                    health_row = (await session.execute(text(
-                        "SELECT revision,health FROM storage_migration_health WHERE key=:key"), {"key": cache_key})).first()
-                    health = json.loads(health_row.health) if health_row and health_row.revision == row["revision"] else {}
-                    await session.execute(text("DELETE FROM storage_migration_health WHERE key=:key"), {"key": cache_key})
-                scope = CatalogScope(row["server_id"], row["owner"], row["revision"], row["credential_generation"])
+                    health_row = (
+                        await session.execute(
+                            text("SELECT revision,health FROM storage_migration_health WHERE key=:key"),
+                            {"key": cache_key},
+                        )
+                    ).first()
+                    health = (
+                        json.loads(health_row.health)
+                        if health_row and health_row.revision == row["revision"]
+                        else {}
+                    )
+                    await session.execute(
+                        text("DELETE FROM storage_migration_health WHERE key=:key"), {"key": cache_key}
+                    )
+                scope = CatalogScope(
+                    row["server_id"], row["owner"], row["revision"], row["credential_generation"]
+                )
                 output.write(strict_json_dumps(control(scope, health)) + "\n")
         previous = ""
         while True:
             async with db.derived.session() as session:
-                rows = (await session.execute(text("""SELECT h.key,h.revision,h.health,o.owner
+                rows = (
+                    await session.execute(
+                        text("""SELECT h.key,h.revision,h.health,o.owner
                     FROM storage_migration_health h JOIN storage_migration_owners o
                     ON o.hash=substr(h.key,-24) WHERE h.key>:previous ORDER BY h.key LIMIT 250"""),
-                    {"previous": previous})).all()
+                        {"previous": previous},
+                    )
+                ).all()
             if not rows:
                 break
             previous = rows[-1].key
@@ -387,12 +485,27 @@ async def _controls(db, receipt):
                         continue
                     if server.isolation != "user" and row.owner != "service":
                         continue
-                    keys = sorted({f"credential:{server_id}:{row.owner}", f"credential:{server_id}:service",
-                                   f"oauth:{server_id}:{row.owner}"})
-                    stored = dict((await primary.execute(select(SystemSetting.key, SystemSetting.value).where(
-                        SystemSetting.key.in_(keys)))).all())
-                    fingerprint = hashlib.sha256(strict_json_dumps(
-                        [server.revision, [[key, stored.get(key)] for key in keys]]).encode()).hexdigest()
+                    keys = sorted(
+                        {
+                            f"credential:{server_id}:{row.owner}",
+                            f"credential:{server_id}:service",
+                            f"oauth:{server_id}:{row.owner}",
+                        }
+                    )
+                    stored = dict(
+                        (
+                            await primary.execute(
+                                select(SystemSetting.key, SystemSetting.value).where(
+                                    SystemSetting.key.in_(keys)
+                                )
+                            )
+                        ).all()
+                    )
+                    fingerprint = hashlib.sha256(
+                        strict_json_dumps(
+                            [server.revision, [[key, stored.get(key)] for key in keys]]
+                        ).encode()
+                    ).hexdigest()
                 scope = CatalogScope(server_id, row.owner, row.revision, fingerprint)
                 output.write(strict_json_dumps(control(scope, json.loads(row.health))) + "\n")
         output.flush()
@@ -420,8 +533,10 @@ async def initialize_storage(db, *, allow_migration=None, runtime_guard=None):
                 break
             except Timeout:
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("Storage upgrade is still running; inspect storage status before retrying") from None
-                await asyncio.sleep(.1)
+                    raise RuntimeError(
+                        "Storage upgrade is still running; inspect storage status before retrying"
+                    ) from None
+                await asyncio.sleep(0.1)
         names = await _names(db)
         fresh_install = not names
         receipt = await _receipt(db) if "system_settings" in names else {}
@@ -434,21 +549,31 @@ async def initialize_storage(db, *, allow_migration=None, runtime_guard=None):
         if receipt.get("phase") != "completed":
             runtime_path = (settings.data_dir / "runtime.lock").resolve()
             if runtime_guard is not None:
-                if (not isinstance(runtime_guard, BaseFileLock) or not runtime_guard.is_locked
-                        or Path(runtime_guard.lock_file).resolve() != runtime_path):
+                if (
+                    not isinstance(runtime_guard, BaseFileLock)
+                    or not runtime_guard.is_locked
+                    or Path(runtime_guard.lock_file).resolve() != runtime_path
+                ):
                     raise RuntimeError("Storage migration requires an active runtime ownership guard")
             else:
                 owned_runtime = FileLock(str(runtime_path), timeout=0, thread_local=False)
                 try:
                     await run_blocking(owned_runtime.acquire, timeout=0)
                 except Timeout:
-                    raise RuntimeError("Stop all runtime writers before storage migration or pass the maintenance guard") from None
+                    raise RuntimeError(
+                        "Stop all runtime writers before storage migration or pass the maintenance guard"
+                    ) from None
             may_mutate = True
         # Older application releases may predate 0010. Never downgrade an
         # already cut-over database when resuming a partial MySQL DDL sequence.
         async with db.engine.connect() as connection:
             from sqlalchemy import text
-            revision = await connection.scalar(text("SELECT version_num FROM alembic_version")) if "alembic_version" in names else None
+
+            revision = (
+                await connection.scalar(text("SELECT version_num FROM alembic_version"))
+                if "alembic_version" in names
+                else None
+            )
         if revision is None or revision < "0010":
             await _upgrade(db, "0010")
             names = await _names(db)
@@ -456,7 +581,9 @@ async def initialize_storage(db, *, allow_migration=None, runtime_guard=None):
         if db.derived is None:
             db.derived = DerivedIndex(db)
         await db.derived.initialize()
-        db.session.configure(binds={table: db.derived.engine for table in DerivedBase.metadata.tables.values()})
+        db.session.configure(
+            binds={table: db.derived.engine for table in DerivedBase.metadata.tables.values()}
+        )
         if receipt.get("phase") == "completed":
             # Future ordinary authority migrations still run after storage cutover.
             await _upgrade(db, "head", storage_migration_verified=True)
@@ -464,7 +591,11 @@ async def initialize_storage(db, *, allow_migration=None, runtime_guard=None):
         if not receipt:
             receipt = {"version": FORMAT_VERSION, "phase": "pending", "run_id": uuid4().hex}
             await _save(db, receipt)
-        phase = receipt.get("resume_phase", receipt["phase"]) if receipt["phase"] == "failed" else receipt["phase"]
+        phase = (
+            receipt.get("resume_phase", receipt["phase"])
+            if receipt["phase"] == "failed"
+            else receipt["phase"]
+        )
         if phase not in {"validated", "schema_cutover"}:
             tables = await _reflect(db)
             if not set(CACHE_TABLES) <= set(tables):
@@ -485,11 +616,18 @@ async def initialize_storage(db, *, allow_migration=None, runtime_guard=None):
         controls = receipt.get("controls", {})
         receipt.update(phase="schema_cutover")
         await _save(db, receipt)
-        await _upgrade(db, "head", storage_migration_verified=True, storage_controls=controls,
-                       storage_data_dir=db.settings.data_dir)
+        await _upgrade(
+            db,
+            "head",
+            storage_migration_verified=True,
+            storage_controls=controls,
+            storage_data_dir=db.settings.data_dir,
+        )
         from .legacy_catalog_import import import_legacy_catalog
+
         receipt["legacy_cache"] = await import_legacy_catalog(
-            db, Path("backups") / "storage" / receipt["run_id"] / "legacy-cache")
+            db, Path("backups") / "storage" / cast(str, receipt["run_id"]) / "legacy-cache"
+        )
         receipt.pop("controls", None)
         receipt.pop("progress", None)
         receipt.pop("resume_phase", None)
@@ -523,8 +661,12 @@ async def storage_status(db):
         for name in CACHE_TABLES:
             if name in tables:
                 counts[name] = await connection.scalar(select(func.count()).select_from(tables[name]))
-    return {"format": value.get("version", 1 if names else None),
-            "phase": value.get("phase", "required" if names else "fresh"),
-            "source_cache_rows": counts,
-            "backup": value.get("backup"), "verified": value.get("verified", {}),
-            "index_path": "indexes/derived.sqlite", "call_path": "logs/calls/YYYY-MM-DD.jsonl"}
+    return {
+        "format": value.get("version", 1 if names else None),
+        "phase": value.get("phase", "required" if names else "fresh"),
+        "source_cache_rows": counts,
+        "backup": value.get("backup"),
+        "verified": value.get("verified", {}),
+        "index_path": "indexes/derived.sqlite",
+        "call_path": "logs/calls/YYYY-MM-DD.jsonl",
+    }

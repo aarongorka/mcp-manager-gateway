@@ -1,4 +1,5 @@
 """Manual targets: exact literals first, then IP-only CIDRs, then subdomain wildcards."""
+
 import ipaddress
 import re
 from dataclasses import dataclass
@@ -19,11 +20,11 @@ def canonical_host(value):
         return ipaddress.ip_address(value)
     except ValueError:
         if not value or re.search(r"[\s/@?#\\:*]", value):
-            raise ValueError("名单中的 hostname 格式不正确") from None
+            raise ValueError("Invalid hostname in list") from None
         try:
             return value.encode("idna").decode("ascii")
         except UnicodeError:
-            raise ValueError("名单中的 hostname 格式不正确") from None
+            raise ValueError("Invalid hostname in list") from None
 
 
 def parse_rule(value):
@@ -33,27 +34,33 @@ def parse_rule(value):
         try:
             return Rule(1, ipaddress.ip_network(value, strict=False))
         except ValueError:
-            raise ValueError("名单中的 CIDR 格式不正确") from None
+            raise ValueError("Invalid CIDR in list") from None
     literal = value[1:-1] if value.startswith("[") and value.endswith("]") else value
     try:
         return Rule(0, ipaddress.ip_address(literal))
     except ValueError:
         pass
     parsed = urlsplit(value if "://" in value else "//" + value)
-    if (not parsed.hostname or parsed.username is not None or parsed.password is not None
-            or parsed.path not in {"", "/"} or parsed.query or parsed.fragment
-            or (parsed.scheme and parsed.scheme not in {"http", "https"})):
-        raise ValueError("名单只支持 hostname、IP、CIDR、*. 通配或 HTTP(S) origin")
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or (parsed.scheme and parsed.scheme not in {"http", "https"})
+    ):
+        raise ValueError("The list only supports hostnames, IPs, CIDRs, *. wildcards or HTTP(S) origins")
     port = parsed.port
     if port is not None and not 1 <= port <= 65535:
-        raise ValueError("名单端口须为 1–65535")
+        raise ValueError("List ports must be 1–65535")
     host = parsed.hostname
     wildcard = host.startswith(("*.", "."))
     if wildcard:
         host = host[2:] if host.startswith("*.") else host[1:]
     host = canonical_host(host)
     if wildcard and not isinstance(host, str):
-        raise ValueError("*. 通配仅支持域名；IP 网段请使用 CIDR")
+        raise ValueError("*. wildcards only support domain names; use CIDR for IP ranges")
     return Rule(2 if wildcard else 0, host, parsed.scheme, port)
 
 
@@ -77,10 +84,19 @@ def matches(url, entries, *, no_proxy=False):
         if rule.priority == 0:
             if host == rule.value:
                 return True
-            if no_proxy and isinstance(host, str) and isinstance(rule.value, str) and host.endswith("." + rule.value):
+            if (
+                no_proxy
+                and isinstance(host, str)
+                and isinstance(rule.value, str)
+                and host.endswith("." + rule.value)
+            ):
                 return True
         elif rule.priority == 1:
-            if literal_ip is not None and literal_ip.version == rule.value.version and literal_ip in rule.value:
+            if (
+                literal_ip is not None
+                and literal_ip.version == rule.value.version
+                and literal_ip in rule.value
+            ):
                 return True
         elif rule.value is None or (isinstance(host, str) and host.endswith("." + rule.value)):
             return True

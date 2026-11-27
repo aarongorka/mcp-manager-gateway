@@ -1,4 +1,7 @@
 """Install a cross-worker directory fence covering direct SQL/config mutations."""
+
+from typing import cast
+
 import sqlalchemy as sa
 from alembic import op
 
@@ -12,19 +15,23 @@ def upgrade():
     connection = op.get_bind()
     from mcp_manager.catalog_control import CatalogDirectoryClock
 
-    CatalogDirectoryClock.__table__.create(connection, checkfirst=True)
+    cast(sa.Table, CatalogDirectoryClock.__table__).create(connection, checkfirst=True)
     if connection.scalar(sa.select(CatalogDirectoryClock.id).where(CatalogDirectoryClock.id == 1)) is None:
-        connection.execute(CatalogDirectoryClock.__table__.insert().values(id=1, version=0))
-    if "directory_sequence" not in {column["name"] for column in sa.inspect(connection).get_columns("catalog_control")}:
-        op.add_column("catalog_control", sa.Column("directory_sequence", sa.BigInteger(),
-                                                   nullable=False, server_default="0"))
+        connection.execute(cast(sa.Table, CatalogDirectoryClock.__table__).insert().values(id=1, version=0))
+    if "directory_sequence" not in {
+        column["name"] for column in sa.inspect(connection).get_columns("catalog_control")
+    }:
+        op.add_column(
+            "catalog_control",
+            sa.Column("directory_sequence", sa.BigInteger(), nullable=False, server_default="0"),
+        )
     mysql = connection.dialect.name == "mysql"
     condition = (
         "NOT(NEW.revision <=> OLD.revision) OR NOT(NEW.credential_generation <=> OLD.credential_generation) "
         "OR NOT(NEW.epoch <=> OLD.epoch) OR NOT(NEW.directory_sequence <=> OLD.directory_sequence) "
         "OR NOT(NEW.health <=> OLD.health)"
-        if mysql else
-        "NEW.revision IS NOT OLD.revision OR NEW.credential_generation IS NOT OLD.credential_generation "
+        if mysql
+        else "NEW.revision IS NOT OLD.revision OR NEW.credential_generation IS NOT OLD.credential_generation "
         "OR NEW.epoch IS NOT OLD.epoch OR NEW.directory_sequence IS NOT OLD.directory_sequence "
         "OR NEW.health IS NOT OLD.health"
     )
@@ -36,10 +43,17 @@ def upgrade():
                 predicates.append("(" + condition + ")")
             if table == "system_settings":
                 sides = ("NEW", "OLD") if event == "UPDATE" else ("OLD",) if event == "DELETE" else ("NEW",)
-                predicates.append("(" + " OR ".join(
-                    f"({side}.`key` LIKE 'credential:%' OR {side}.`key` LIKE 'oauth:%')" for side in sides) + ")")
+                predicates.append(
+                    "("
+                    + " OR ".join(
+                        f"({side}.`key` LIKE 'credential:%' OR {side}.`key` LIKE 'oauth:%')" for side in sides
+                    )
+                    + ")"
+                )
                 if event == "UPDATE":
-                    predicates.append("NOT(NEW.value <=> OLD.value)" if mysql else "NEW.value IS NOT OLD.value")
+                    predicates.append(
+                        "NOT(NEW.value <=> OLD.value)" if mysql else "NEW.value IS NOT OLD.value"
+                    )
             when = " AND ".join(predicates)
             connection.exec_driver_sql("DROP TRIGGER IF EXISTS " + name)
             update = "UPDATE _catalog_clock SET version=version+1 WHERE id=1;"

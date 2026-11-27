@@ -1,4 +1,5 @@
 """Resource list invalidation across modern subscriptions and legacy sessions."""
+
 import asyncio
 import logging
 from weakref import WeakSet
@@ -54,7 +55,9 @@ class ResourceNotifications:
 
     async def publish(self, event):
         await self.bus.publish(event)
-        await asyncio.gather(*(self._notify_legacy(connection, event) for connection in tuple(self.connections)))
+        await asyncio.gather(
+            *(self._notify_legacy(connection, event) for connection in tuple(self.connections))
+        )
 
     async def changed(self):
         await self.publish(ResourcesListChanged())

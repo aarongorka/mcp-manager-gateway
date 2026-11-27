@@ -1,10 +1,12 @@
 """Bounded, metadata-only accounting of managed storage trees."""
+
 import copy
 import os
 import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 ROOTS = ("objects", "logs", "indexes", "catalog", "cache", "jobs", "backups")
 POINTS = ("secret.key", ".env", "mcp-manager.sqlite", "mcp-manager.sqlite-wal", "mcp-manager.sqlite-shm")
@@ -35,8 +37,13 @@ def domain(relative):
         if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl", name):
             return "calls"
         return "other_logs"
-    return {"indexes": "indexes", "catalog": "manifests", "cache": "legacy_cache",
-            "jobs": "legacy_jobs", "backups": "backups"}.get(parts[0], "other")
+    return {
+        "indexes": "indexes",
+        "catalog": "manifests",
+        "cache": "legacy_cache",
+        "jobs": "legacy_jobs",
+        "backups": "backups",
+    }.get(parts[0], "other")
 
 
 class StorageInventory:
@@ -86,13 +93,19 @@ class StorageInventory:
                 return  # A concurrent collector may remove an unreferenced file.
             except OSError:
                 yield "skip"
+
         for name in (*ROOTS, *POINTS):
             path = self.root / name
             if path.exists() or path.is_symlink():
                 yield from tree(path, 0)
-        primary_is_scanned = (self.primary_path is not None and self.primary_path.is_relative_to(self.root)
-                              and (self.primary_path.relative_to(self.root).parts[0] in ROOTS
-                                   or self.primary_path.relative_to(self.root).as_posix() in POINTS))
+        primary_is_scanned = (
+            self.primary_path is not None
+            and self.primary_path.is_relative_to(self.root)
+            and (
+                self.primary_path.relative_to(self.root).parts[0] in ROOTS
+                or self.primary_path.relative_to(self.root).as_posix() in POINTS
+            )
+        )
         if self.primary_path is not None and not primary_is_scanned:
             # A configured custom primary is an exact protected file, never
             # an invitation to walk its parent database or user directory.
@@ -104,7 +117,7 @@ class StorageInventory:
                 except OSError:
                     yield "skip"
 
-    def scan_next(self, *, limit=1000, max_seconds=.1):
+    def scan_next(self, *, limit=1000, max_seconds=0.1):
         if type(limit) is not int or not 1 <= limit <= 5000 or not 0 < max_seconds <= 2:
             raise ValueError("Invalid storage inventory budget")
         if self.complete:
@@ -128,14 +141,27 @@ class StorageInventory:
                 self.skipped += 1
                 continue
             path, size = item
-            primary_paths = {Path(str(self.primary_path) + suffix) for suffix in ("", "-wal", "-shm")} if self.primary_path else set()
-            key = "main" if path == "configured_primary" or path in primary_paths else domain(path.relative_to(self.root))
+            primary_paths = (
+                {Path(str(self.primary_path) + suffix) for suffix in ("", "-wal", "-shm")}
+                if self.primary_path
+                else set()
+            )
+            key = (
+                "main"
+                if path == "configured_primary" or path in primary_paths
+                else domain(cast(Path, path).relative_to(self.root))
+            )
             values = self.domains.setdefault(key, {"files": 0, "bytes": 0})
             values["files"] += 1
             values["bytes"] += size
         return self._report(units)
 
     def _report(self, units):
-        return {"units": units, "complete": self.complete, "started_at": self.started_at,
-                "completed_at": self.last_complete if self.complete else None,
-                "skipped": self.skipped, "domains": copy.deepcopy(self.domains)}
+        return {
+            "units": units,
+            "complete": self.complete,
+            "started_at": self.started_at,
+            "completed_at": self.last_complete if self.complete else None,
+            "skipped": self.skipped,
+            "domains": copy.deepcopy(self.domains),
+        }

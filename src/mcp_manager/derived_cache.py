@@ -1,4 +1,5 @@
 """CAS-backed disposable values; no journal replay or unbounded in-memory map."""
+
 import contextlib
 import hashlib
 import json
@@ -37,7 +38,8 @@ class CacheItems(MutableMapping):
             with self.store.lock:
                 rows = self.store.connection.execute(
                     "SELECT key FROM cache_items WHERE domain=? AND key>? ORDER BY key LIMIT 250",
-                    (self.store.domain, previous)).fetchall()
+                    (self.store.domain, previous),
+                ).fetchall()
             if not rows:
                 return
             previous = rows[-1][0]
@@ -46,22 +48,34 @@ class CacheItems(MutableMapping):
     def __len__(self):
         with self.store.lock:
             return self.store.connection.execute(
-                "SELECT count(*) FROM cache_items WHERE domain=?", (self.store.domain,)).fetchone()[0]
+                "SELECT count(*) FROM cache_items WHERE domain=?", (self.store.domain,)
+            ).fetchone()[0]
 
 
 class DerivedCache:
-    def __init__(self, data_dir, domain, *, max_cache_bytes=2 * 1024 * 1024,
-                 ttl_seconds=None, max_rows=100000, max_body_bytes=256 * 1024 * 1024):
+    def __init__(
+        self,
+        data_dir,
+        domain,
+        *,
+        max_cache_bytes=2 * 1024 * 1024,
+        ttl_seconds=None,
+        max_rows=100000,
+        max_body_bytes=256 * 1024 * 1024,
+    ):
         if domain not in {"catalog", "embedding"}:
             raise ValueError("Invalid cache domain")
         self.domain = domain
         self.path = prepare_index_path(data_dir)
         from .storage_gate import StorageGate
+
         self.gate = StorageGate(data_dir)
         try:
             self.lock = threading.RLock()
             self.cache_lock = threading.RLock()
-            self.connection = sqlite3.connect(self.path, timeout=5, check_same_thread=False, isolation_level=None)
+            self.connection = sqlite3.connect(
+                self.path, timeout=5, check_same_thread=False, isolation_level=None
+            )
             self.connection.execute("PRAGMA foreign_keys=ON")
             self.connection.execute("PRAGMA journal_mode=WAL")
             self.connection.execute("PRAGMA synchronous=NORMAL")
@@ -78,8 +92,13 @@ class DerivedCache:
             # One bounded read-only connection stays independent of the
             # writer mutex. Autocommit sees peer commits on every PK lookup.
             self.reader_lock = threading.RLock()
-            self.reader = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True,
-                                          timeout=.05, isolation_level=None, check_same_thread=False)
+            self.reader = sqlite3.connect(
+                self.path.resolve().as_uri() + "?mode=ro",
+                uri=True,
+                timeout=0.05,
+                isolation_level=None,
+                check_same_thread=False,
+            )
             self.reader.execute("PRAGMA cache_size=-256")
             self.ttl_seconds = ttl_seconds
             self.max_rows, self.max_body_bytes = max_rows, max_body_bytes
@@ -104,9 +123,10 @@ class DerivedCache:
             try:
                 row = self.reader.execute(
                     "SELECT artifact_id,size_bytes,expires_at FROM cache_items WHERE domain=? AND key=?",
-                    (self.domain, key)).fetchone()
+                    (self.domain, key),
+                ).fetchone()
             except sqlite3.OperationalError as exc:
-                if getattr(exc, "sqlite_errorcode", 0) & 0xff in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                if getattr(exc, "sqlite_errorcode", 0) & 0xFF in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
                     return default
                 raise
         if row is None or (row[2] is not None and row[2] <= time.time()):
@@ -141,7 +161,9 @@ class DerivedCache:
             raise ValueError("Invalid cache key")
         if value is None:
             with self.gate.operation(), self.lock:
-                self.connection.execute("DELETE FROM cache_items WHERE domain=? AND key=?", (self.domain, key))
+                self.connection.execute(
+                    "DELETE FROM cache_items WHERE domain=? AND key=?", (self.domain, key)
+                )
             return
         lifetime = self.ttl_seconds if ttl_seconds is None else ttl_seconds
         if lifetime is None:
@@ -149,15 +171,20 @@ class DerivedCache:
             # Its live root already pins the immutable body: verify it under
             # the collector stripe instead of reserving, staging and fsyncing
             # another identical copy. TTL values still renew through the writer.
-            raw = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            raw = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(
+                "utf-8"
+            )
             identity = hashlib.sha256(raw).hexdigest()
             with self.artifacts._stripe(identity), self.gate.operation(), self.lock:
                 previous = self.connection.execute(
                     "SELECT artifact_id,size_bytes,expires_at FROM cache_items WHERE domain=? AND key=?",
-                    (self.domain, key)).fetchone()
+                    (self.domain, key),
+                ).fetchone()
                 if previous == (identity, len(raw), None):
                     try:
-                        self.artifacts._read_disk_raw(ArtifactRef(identity, len(raw), identity), 16 * 1024 * 1024)
+                        self.artifacts._read_disk_raw(
+                            ArtifactRef(identity, len(raw), identity), 16 * 1024 * 1024
+                        )
                     except FileNotFoundError:
                         pass
                     else:
@@ -172,21 +199,42 @@ class DerivedCache:
                 "SELECT rows_count,body_bytes FROM cache_domain_usage WHERE domain=?", (self.domain,)
             ).fetchone() or (0, 0)
             previous = self.connection.execute(
-                "SELECT size_bytes FROM cache_items WHERE domain=? AND key=?", (self.domain, key)).fetchone()
-            if (rows + int(previous is None) > self.max_rows
-                    or size - (previous[0] if previous else 0) + ref.size_bytes > self.max_body_bytes):
+                "SELECT size_bytes FROM cache_items WHERE domain=? AND key=?", (self.domain, key)
+            ).fetchone()
+            if (
+                rows + int(previous is None) > self.max_rows
+                or size - (previous[0] if previous else 0) + ref.size_bytes > self.max_body_bytes
+            ):
                 raise OSError("Rebuildable cache quota reached; cleanup must catch up")
             stamp = time.time()
             lifetime = self.ttl_seconds if ttl_seconds is None else ttl_seconds
             expires = stamp + lifetime if lifetime is not None else None
-            metadata = {key: value.get(key) for key in (
-                "cache_version", "capability", "content_hash", "model_hash", "references", "revision")}
+            metadata = {
+                key: value.get(key)
+                for key in (
+                    "cache_version",
+                    "capability",
+                    "content_hash",
+                    "model_hash",
+                    "references",
+                    "revision",
+                )
+            }
             self.connection.execute(
                 """INSERT INTO cache_items(domain,key,artifact_id,size_bytes,metadata,updated_at,expires_at)
                    VALUES(?,?,?,?,?,?,?) ON CONFLICT(domain,key) DO UPDATE SET
                    artifact_id=excluded.artifact_id,size_bytes=excluded.size_bytes,metadata=excluded.metadata,
                    updated_at=excluded.updated_at,expires_at=excluded.expires_at""",
-                (self.domain, key, ref.id, ref.size_bytes, json.dumps(metadata, separators=(",", ":")), stamp, expires))
+                (
+                    self.domain,
+                    key,
+                    ref.id,
+                    ref.size_bytes,
+                    json.dumps(metadata, separators=(",", ":")),
+                    stamp,
+                    expires,
+                ),
+            )
         self.prune(limit=64)
 
     def prune(self, *, limit=250):
@@ -199,21 +247,32 @@ class DerivedCache:
             over = rows > self.max_rows or size > self.max_body_bytes
             condition = "" if over else "AND expires_at IS NOT NULL AND expires_at<=?"
             parameters = (self.domain, limit) if over else (self.domain, time.time(), limit)
-            keys = [row[0] for row in self.connection.execute(
-                "SELECT key FROM cache_items WHERE domain=? " + condition + " ORDER BY updated_at,key LIMIT ?",
-                parameters)]
+            keys = [
+                row[0]
+                for row in self.connection.execute(
+                    "SELECT key FROM cache_items WHERE domain=? "
+                    + condition
+                    + " ORDER BY updated_at,key LIMIT ?",
+                    parameters,
+                )
+            ]
             if keys:
-                self.connection.executemany("DELETE FROM cache_items WHERE domain=? AND key=?",
-                                            [(self.domain, key) for key in keys])
+                self.connection.executemany(
+                    "DELETE FROM cache_items WHERE domain=? AND key=?", [(self.domain, key) for key in keys]
+                )
             return len(keys)
 
     def metadata_page(self, *, after="", limit=250):
         if type(limit) is not int or not 1 <= limit <= 250 or not isinstance(after, str) or len(after) > 512:
             raise ValueError("Invalid cache metadata page")
         with self.gate.operation(), self.lock:
-            return [(key, json.loads(raw)) for key, raw in self.connection.execute(
-                "SELECT key,metadata FROM cache_items WHERE domain=? AND key>? ORDER BY key LIMIT ?",
-                (self.domain, after, limit))]
+            return [
+                (key, json.loads(raw))
+                for key, raw in self.connection.execute(
+                    "SELECT key,metadata FROM cache_items WHERE domain=? AND key>? ORDER BY key LIMIT ?",
+                    (self.domain, after, limit),
+                )
+            ]
 
     def delete_keys(self, keys):
         # Callers may stream keys: retain at most one bounded SQL batch.
@@ -236,7 +295,8 @@ class DerivedCache:
         with self.gate.operation(), self.lock:
             result = self.connection.execute(
                 "DELETE FROM cache_items WHERE domain=? AND substr(key,1,?)=?",
-                (self.domain, len(prefix), prefix))
+                (self.domain, len(prefix), prefix),
+            )
             return result.rowcount
 
     def compact(self):

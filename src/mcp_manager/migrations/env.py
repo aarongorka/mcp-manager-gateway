@@ -23,8 +23,12 @@ async def online():
 
 
 if context.is_offline_mode():
-    context.configure(url=Settings().database_url, target_metadata=Base.metadata,
-                      literal_binds=True, dialect_opts={"paramstyle": "named"})
+    context.configure(
+        url=Settings().database_url,
+        target_metadata=Base.metadata,
+        literal_binds=True,
+        dialect_opts={"paramstyle": "named"},
+    )
     with context.begin_transaction():
         context.run_migrations()
 elif config.attributes.get("connection") is not None:

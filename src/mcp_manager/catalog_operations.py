@@ -1,11 +1,13 @@
 """Count completed MCP operations without counting their internal preparation twice."""
+
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
+from typing import Any
 from uuid import uuid4
 
-current_operation = ContextVar("catalog_operation", default=None)
+current_operation: ContextVar["Operation | None"] = ContextVar("catalog_operation", default=None)
 
 
 @dataclass
@@ -15,9 +17,9 @@ class Operation:
     identity: str = field(default_factory=lambda: uuid4().hex)
     success_version: int | None = None
     ticket: dict | None = None
-    row: object = None
+    row: Any = None
     user_id: str | None = None
-    scope: object = None
+    scope: Any = None
     error: Exception | None = None
     refresh_version: str | None = None
     closed: bool = False
@@ -25,20 +27,28 @@ class Operation:
 
     async def bind(self, row, user_id):
         if self.row is not None and (self.row.id, self.row.revision, self.user_id) == (
-            row.id, row.revision, user_id
+            row.id,
+            row.revision,
+            user_id,
         ):
             return
         self.row, self.user_id = row, user_id
         from .control_results import bind_operation
+
         self.scope, self.ticket = await bind_operation(self.catalog, row, user_id)
 
 
 @asynccontextmanager
 async def operation(catalog, row=None, user_id=None, *, kind):
     parent = current_operation.get()
-    if parent is not None and not parent.closed and (
-        parent.row is None or row is None or
-        (parent.row.id == row.id and parent.row.revision == row.revision and parent.user_id == user_id)
+    if (
+        parent is not None
+        and not parent.closed
+        and (
+            parent.row is None
+            or row is None
+            or (parent.row.id == row.id and parent.row.revision == row.revision and parent.user_id == user_id)
+        )
     ):
         if row is not None:
             await parent.bind(row, user_id)
@@ -55,14 +65,24 @@ async def operation(catalog, row=None, user_id=None, *, kind):
         except Exception as exc:
             if outcome.row is not None and not outcome.discard:
                 await catalog.record_operation_result(
-                    outcome.row, outcome.user_id, error=exc, kind=kind,
-                    scope=outcome.scope, expected_refresh=outcome.refresh_version)
+                    outcome.row,
+                    outcome.user_id,
+                    error=exc,
+                    kind=kind,
+                    scope=outcome.scope,
+                    expected_refresh=outcome.refresh_version,
+                )
             raise
         else:
             if outcome.row is not None and not outcome.discard:
                 await catalog.record_operation_result(
-                    outcome.row, outcome.user_id, error=outcome.error, kind=kind,
-                    scope=outcome.scope, expected_refresh=outcome.refresh_version)
+                    outcome.row,
+                    outcome.user_id,
+                    error=outcome.error,
+                    kind=kind,
+                    scope=outcome.scope,
+                    expected_refresh=outcome.refresh_version,
+                )
     finally:
         outcome.closed = True
         current_operation.reset(token)
@@ -94,5 +114,7 @@ def tracked(kind):
                 if result is None and kind == "refresh":
                     outcome.discard = True
                 return result
+
         return wrapped
+
     return decorate

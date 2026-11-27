@@ -1,4 +1,5 @@
 """Independent, single-leader cleanup with fair batches and a bounded duty cycle."""
+
 import asyncio
 import time
 
@@ -13,8 +14,9 @@ from .storage_async import run_blocking
 class StorageGovernor:
     def __init__(self, state):
         self.state = state
-        self.leader = FileLock(str(state.config.data_dir / "locks/storage-gc.lock"),
-                               timeout=0, thread_local=False)
+        self.leader = FileLock(
+            str(state.config.data_dir / "locks/storage-gc.lock"), timeout=0, thread_local=False
+        )
         self.owns_leader = False
         self.guard = asyncio.Lock()
         self.task = None
@@ -48,8 +50,10 @@ class StorageGovernor:
                 for cache in (self.state.catalog.cache_store, self.state.embeddings.store):
                     await run_blocking(cache.prune, limit=250)
                 from .owner_cleanup import prune_orphan_scopes
+
                 orphaned = await prune_orphan_scopes(self.state, at=now(), limit=100)
             from .call_cleanup import collect_call_orphans
+
             call_sweep = await run_blocking(collect_call_orphans, self.state.logs, limit=100)
             ready = await recover_cache_inventory(self.state, limit=250)
             deleted, batches, idle = call_sweep["deleted"] + orphaned, 0, 0
@@ -58,8 +62,7 @@ class StorageGovernor:
             if governance is not None:
                 # Give the large, cheap SQL backlog its own bounded lane; live
                 # object stat/authority checks cannot starve retired postings.
-                while (bulk_rows < row_budget // 2
-                       and time.monotonic() - started < seconds / 2):
+                while bulk_rows < row_budget // 2 and time.monotonic() - started < seconds / 2:
                     budget = min(5000, row_budget // 2 - bulk_rows)
                     count = await drain_retired_postings(self.state, at=now(), limit=budget)
                     deleted += count
@@ -82,8 +85,12 @@ class StorageGovernor:
                 await asyncio.sleep(0)
             self.last_result = {
                 "status": "completed" if ready else "inventory_rebuilding",
-                "at": now().isoformat(), "deleted": deleted, "by_kind": by_kind,
-                "batches": batches, "released_reservations": released, "duration_ms": round((time.monotonic() - started) * 1000, 2),
+                "at": now().isoformat(),
+                "deleted": deleted,
+                "by_kind": by_kind,
+                "batches": batches,
+                "released_reservations": released,
+                "duration_ms": round((time.monotonic() - started) * 1000, 2),
             }
             self.failures = 0
             return self.last_result
@@ -99,16 +106,27 @@ class StorageGovernor:
                 policy = governance.policy if governance is not None else {}
                 result = await self.run_once(
                     seconds=policy.get("gc_cycle_milliseconds", 2000) / 1000,
-                    row_budget=policy.get("gc_row_budget", 20000))
-                delay = (.25 if result["status"] == "inventory_rebuilding" else 1
-                         if governance is not None and not governance.files["complete"] else 5
-                         if result.get("deleted") else policy.get("gc_interval_seconds", 30))
+                    row_budget=policy.get("gc_row_budget", 20000),
+                )
+                delay = (
+                    0.25
+                    if result["status"] == "inventory_rebuilding"
+                    else 1
+                    if governance is not None and not governance.files["complete"]
+                    else 5
+                    if result.get("deleted")
+                    else policy.get("gc_interval_seconds", 30)
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - retry cleanup without stopping the gateway
                 self.failures = min(self.failures + 1, 5)
-                self.last_result = {"status": "retry_pending", "at": now().isoformat(),
-                                    "error_type": type(exc).__name__, "deleted": 0}
+                self.last_result = {
+                    "status": "retry_pending",
+                    "at": now().isoformat(),
+                    "error_type": type(exc).__name__,
+                    "deleted": 0,
+                }
                 delay = min(300, 5 * 2**self.failures)
             await asyncio.sleep(delay)
 

@@ -1,4 +1,5 @@
 """Self-contained Schema evaluation never fetches a remote URI or local file."""
+
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 

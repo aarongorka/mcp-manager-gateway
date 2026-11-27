@@ -1,4 +1,5 @@
 """Primary-backed governance policy and bounded content-free storage accounting."""
+
 import asyncio
 import time
 
@@ -16,6 +17,7 @@ async def initialize_policy(db):
     async with db.session() as session:
         row = await session.get(SystemSetting, STORAGE_POLICY_KEY)
         policy = normalize_storage_policy(row.value if row else {})
+
     def mirror():
         inventory = ObjectInventory(db.settings.data_dir)
         inventory.close()
@@ -25,6 +27,7 @@ async def initialize_policy(db):
                 admission.set_policy(policy)
         finally:
             admission.close()
+
     await run_blocking(mirror)
     return policy
 
@@ -40,15 +43,22 @@ class StorageGovernance:
         self.scanned_at = 0
 
     def _artifacts(self):
-        stores = [self.state.catalog.artifacts, self.state.jobs.store.artifacts,
-                  self.state.catalog.cache_store.artifacts, self.state.embeddings.store.artifacts]
+        stores = [
+            self.state.catalog.artifacts,
+            self.state.jobs.store.artifacts,
+            self.state.catalog.cache_store.artifacts,
+            self.state.embeddings.store.artifacts,
+        ]
         return list({id(store): store for store in stores}.values())
 
     def _trim_artifacts(self):
         # Compatibility values already have their own small byte-LRU. Their
         # ArtifactStore is a disk reader and must keep its extra body cache off.
-        stores = list({id(store): store for store in (
-            self.state.catalog.artifacts, self.state.jobs.store.artifacts)}.values())
+        stores = list(
+            {
+                id(store): store for store in (self.state.catalog.artifacts, self.state.jobs.store.artifacts)
+            }.values()
+        )
         compatibility = (self.state.catalog.cache_store, self.state.embeddings.store)
         part = min(2 * 1024**2, self.policy["artifact_memory_bytes"] // 8)
         for cache in compatibility:
@@ -88,9 +98,11 @@ class StorageGovernance:
         async with self.state.db.locked() as session:
             row = await session.get(SystemSetting, STORAGE_POLICY_KEY)
             policy = normalize_storage_policy(row.value if row else {})
+
             def mirror():
                 if self.admission.policy() != policy:
                     self.admission.set_policy(policy)
+
             await run_blocking(mirror)
         self.policy = policy
         await self._apply_memory()
@@ -110,40 +122,71 @@ class StorageGovernance:
     async def describe(self):
         await self.scan()
         usage = await run_blocking(self.admission.usage)
+
         def object_usage():
             with self.admission.connect() as connection:
-                return {namespace: {"bytes": size, "objects": count,
-                                    "inventory_ready": bool(ready), "roots_ready": bool(roots)}
-                        for namespace, size, count, ready, roots in connection.execute(
-                            "SELECT namespace,body_bytes,objects_count,inventory_ready,roots_ready FROM object_domain_usage")}
+                return {
+                    namespace: {
+                        "bytes": size,
+                        "objects": count,
+                        "inventory_ready": bool(ready),
+                        "roots_ready": bool(roots),
+                    }
+                    for namespace, size, count, ready, roots in connection.execute(
+                        "SELECT namespace,body_bytes,objects_count,inventory_ready,roots_ready FROM object_domain_usage"
+                    )
+                }
+
         objects = await run_blocking(object_usage)
+
         def sql_usage():
             with self.admission.connect() as connection:
-                rows = {name: {"estimated_bytes": size, "rows": count}
-                        for name, size, count in connection.execute(
-                            "SELECT name,estimated_bytes,rows_count FROM catalog_sql_usage")}
+                rows = {
+                    name: {"estimated_bytes": size, "rows": count}
+                    for name, size, count in connection.execute(
+                        "SELECT name,estimated_bytes,rows_count FROM catalog_sql_usage"
+                    )
+                }
                 retired = connection.execute("""SELECT COALESCE(sum(u.estimated_bytes),0)
                     FROM catalog_generation_usage u WHERE NOT EXISTS(
                         SELECT 1 FROM catalog_heads h WHERE h.generation_id=u.id
                         OR h.pending_id=u.id OR h.refresh_id=u.id)""").fetchone()[0]
             from pathlib import Path
+
             try:
                 wal_bytes = Path(str(self.admission.path) + "-wal").stat().st_size
             except FileNotFoundError:
                 wal_bytes = 0
-            return {"tables": rows, "estimated_bytes": sum(row["estimated_bytes"] for row in rows.values()),
-                    "retiring_estimated_bytes": retired, "wal_allocated_bytes": wal_bytes,
-                    "wal_warning": wal_bytes >= self.policy["wal_warn_bytes"]}
+            return {
+                "tables": rows,
+                "estimated_bytes": sum(row["estimated_bytes"] for row in rows.values()),
+                "retiring_estimated_bytes": retired,
+                "wal_allocated_bytes": wal_bytes,
+                "wal_warning": wal_bytes >= self.policy["wal_warn_bytes"],
+            }
+
         sql = await run_blocking(sql_usage)
         calls = await get_setting(self.state.db, "log_retention_days", 0)
         audit = await get_setting(self.state.db, "audit_log_retention_days", 0)
-        return {"policy": dict(self.policy), "files": self.files, "objects": objects, "staging": usage, "sql": sql,
-                "retention": {"calls": {"days": calls, "permanent": calls == 0},
-                              "audit": {"days": audit, "permanent": audit == 0}},
-                "gc": self.state.storage_governor.last_result,
-                "memory": {"directory_bytes": self.state.gateway.discovery.snapshots.bytes + self.state.catalog.index._search_cache_bytes,
-                           "artifact_bytes": sum(store._cache_size for store in self._artifacts())
-                           + self.state.catalog.cache_store.cache_size + self.state.embeddings.store.cache_size}}
+        return {
+            "policy": dict(self.policy),
+            "files": self.files,
+            "objects": objects,
+            "staging": usage,
+            "sql": sql,
+            "retention": {
+                "calls": {"days": calls, "permanent": calls == 0},
+                "audit": {"days": audit, "permanent": audit == 0},
+            },
+            "gc": self.state.storage_governor.last_result,
+            "memory": {
+                "directory_bytes": self.state.gateway.discovery.snapshots.bytes
+                + self.state.catalog.index._search_cache_bytes,
+                "artifact_bytes": sum(store._cache_size for store in self._artifacts())
+                + self.state.catalog.cache_store.cache_size
+                + self.state.embeddings.store.cache_size,
+            },
+        }
 
     async def close(self):
         async with self.scan_guard:

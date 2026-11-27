@@ -1,4 +1,5 @@
 """Portable progress metadata and append-only result object references."""
+
 from datetime import datetime
 
 from sqlalchemy import JSON, BigInteger, ForeignKey, Index, Integer, String
@@ -10,8 +11,10 @@ from .db_types import UTCDateTime
 
 class JobRecord(Base):
     __tablename__ = "jobs"
-    __table_args__ = (Index("ix_jobs_owner_created", "user_id", "created_at"),
-                      Index("ix_jobs_retention", "status", "updated_at"))
+    __table_args__ = (
+        Index("ix_jobs_owner_created", "user_id", "created_at"),
+        Index("ix_jobs_retention", "status", "updated_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     action: Mapped[str] = mapped_column(String(128))

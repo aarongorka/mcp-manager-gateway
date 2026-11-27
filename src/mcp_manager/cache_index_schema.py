@@ -1,4 +1,5 @@
 """Versioned cache-body reference schema shared by all local repositories."""
+
 CACHE_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS cache_items (
        domain TEXT NOT NULL, key TEXT NOT NULL, artifact_id TEXT NOT NULL,

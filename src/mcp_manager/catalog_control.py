@@ -1,4 +1,5 @@
 """Authoritative, bounded owner-scoped operation control, without catalog data."""
+
 from datetime import datetime
 
 from sqlalchemy import JSON, BigInteger, ForeignKey, Integer, String, Text
@@ -27,6 +28,7 @@ class CatalogControl(Base):
 
 class CatalogDirectoryClock(Base):
     """A constant-size invalidation fence shared by every local worker."""
+
     __tablename__ = "_catalog_clock"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     version: Mapped[int] = mapped_column(BigInteger, default=0)

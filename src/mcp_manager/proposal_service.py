@@ -1,4 +1,5 @@
 """Transaction-local proposal transitions; downstream I/O belongs after commit."""
+
 import json
 from copy import deepcopy
 
@@ -38,7 +39,9 @@ async def approve_proposal(session, proposal_id, *, actor, expected_revision, ca
             config["auth"].pop("config_isolation", None)
     canonical = json.dumps(
         {"transport": payload["transport"], "config": config, "isolation": isolation},
-        sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
     )
     # This validation remains local to the transaction: no downstream connections.
     existing_rows = (await session.scalars(select(McpServer))).all()
@@ -48,7 +51,9 @@ async def approve_proposal(session, proposal_id, *, actor, expected_revision, ca
         )
         candidate = json.dumps(
             {"transport": existing.transport, "config": existing_config, "isolation": existing.isolation},
-            sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
         )
         if candidate == canonical:
             raise HTTPException(409, "An identical MCP service already exists")
@@ -88,8 +93,10 @@ async def begin_test(session, proposal_id):
 async def finish_test(session, proposal_id, *, run_id, tested_revision, result=None, status, error=""):
     row = await session.get(McpProposal, proposal_id, populate_existing=True)
     if (
-        not row or row.status in {"approved", "rejected"}
-        or row.revision != tested_revision or row.test_run_id != run_id
+        not row
+        or row.status in {"approved", "rejected"}
+        or row.revision != tested_revision
+        or row.test_run_id != run_id
     ):
         return False
     row.test_status = status

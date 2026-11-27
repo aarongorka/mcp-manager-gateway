@@ -10,17 +10,21 @@ depends_on = None
 
 
 def upgrade():
-    op.add_column("api_tokens", sa.Column(
-        "enable_resource_tools", sa.Boolean(), nullable=False, server_default=sa.false()
-    ))
-    op.add_column("api_tokens", sa.Column(
-        "enable_mcp_proposals", sa.Boolean(), nullable=False, server_default=sa.false()
-    ))
+    op.add_column(
+        "api_tokens",
+        sa.Column("enable_resource_tools", sa.Boolean(), nullable=False, server_default=sa.false()),
+    )
+    op.add_column(
+        "api_tokens",
+        sa.Column("enable_mcp_proposals", sa.Boolean(), nullable=False, server_default=sa.false()),
+    )
     op.create_table(
         "mcp_proposals",
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("user_id", sa.String(36), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("token_id", sa.String(36), sa.ForeignKey("api_tokens.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "token_id", sa.String(36), sa.ForeignKey("api_tokens.id", ondelete="CASCADE"), nullable=False
+        ),
         sa.Column("source", sa.String(128), nullable=False),
         sa.Column("purpose", sa.Text(), nullable=False),
         sa.Column("declared_capabilities", sa.JSON(), nullable=False),

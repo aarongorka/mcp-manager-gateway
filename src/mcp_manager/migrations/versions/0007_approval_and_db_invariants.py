@@ -1,4 +1,5 @@
 """Bind approval tests to revisions and preserve exact identifiers and UTC precision."""
+
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.mysql import DATETIME
@@ -30,11 +31,21 @@ def upgrade():
     if op.get_context().dialect.name == "mysql":
         for table, columns in TIMESTAMPS.items():
             for column, nullable in columns.items():
-                op.alter_column(table, column, existing_type=sa.DateTime(), type_=DATETIME(fsp=6),
-                                existing_nullable=nullable)
+                op.alter_column(
+                    table,
+                    column,
+                    existing_type=sa.DateTime(),
+                    type_=DATETIME(fsp=6),
+                    existing_nullable=nullable,
+                )
         for table, column, length in EXACT_FIELDS:
-            op.alter_column(table, column, existing_type=sa.String(length),
-                            type_=sa.String(length, collation="utf8mb4_bin"), existing_nullable=False)
+            op.alter_column(
+                table,
+                column,
+                existing_type=sa.String(length),
+                type_=sa.String(length, collation="utf8mb4_bin"),
+                existing_nullable=False,
+            )
 
 
 def downgrade():

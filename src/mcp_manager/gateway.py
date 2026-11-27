@@ -1,10 +1,12 @@
 """Authenticated MCP wire endpoint and lease extension shared by the stdio bridge."""
+
 import asyncio
 import hashlib
 import json
 import secrets
 import time
 from types import SimpleNamespace
+from typing import Any, cast
 from urllib.parse import unquote
 
 import httpx
@@ -35,26 +37,56 @@ RESOURCE_TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "mcp": {"type": "string", "maxLength": 2000, "default": "",
-                        "description": "service id/slug/name; empty=all"},
-                "keyword": {"type": "string", "maxLength": 2000, "default": "",
-                            "description": "search term; empty or '*'=browse"},
-                "kind": {"enum": ["resource", "prompt", "template", "all"], "default": "all",
-                         "description": "resource/prompt/template/all (default all)"},
-                "match": {"enum": ["exact", "fuzzy", "keyword_only"], "default": "fuzzy",
-                          "description": "exact/fuzzy/keyword_only (default fuzzy)"},
-                "uri_prefix": {"type": "string", "maxLength": 2000, "default": "",
-                               "description": "URI prefix filter"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20,
-                          "description": "1-100 (default 20)"},
-                "cursor": {"type": "string", "maxLength": 2048,
-                           "description": "next_cursor from previous page; keep query/limit unchanged"},
+                "mcp": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": "",
+                    "description": "service id/slug/name; empty=all",
+                },
+                "keyword": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": "",
+                    "description": "search term; empty or '*'=browse",
+                },
+                "kind": {
+                    "enum": ["resource", "prompt", "template", "all"],
+                    "default": "all",
+                    "description": "resource/prompt/template/all (default all)",
+                },
+                "match": {
+                    "enum": ["exact", "fuzzy", "keyword_only"],
+                    "default": "fuzzy",
+                    "description": "exact/fuzzy/keyword_only (default fuzzy)",
+                },
+                "uri_prefix": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": "",
+                    "description": "URI prefix filter",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 20,
+                    "description": "1-100 (default 20)",
+                },
+                "cursor": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "description": "next_cursor from previous page; keep query/limit unchanged",
+                },
             },
             "additionalProperties": False,
             "examples": [{"keyword": "config", "kind": "resource"}],
         },
-        "annotations": {"readOnlyHint": True, "destructiveHint": False,
-                        "idempotentHint": True, "openWorldHint": False},
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     },
     {
         "name": "gateway_read_resource",
@@ -62,18 +94,29 @@ RESOURCE_TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "uri": {"type": "string", "minLength": 1, "maxLength": 8192,
-                        "description": "exact URI from gateway_search_resources"},
-                "arguments": {"type": "object", "maxProperties": 100,
-                              "description": "prompt-only key-value strings; omit for resources",
-                              "additionalProperties": {"type": "string", "maxLength": 8192}},
+                "uri": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8192,
+                    "description": "exact URI from gateway_search_resources",
+                },
+                "arguments": {
+                    "type": "object",
+                    "maxProperties": 100,
+                    "description": "prompt-only key-value strings; omit for resources",
+                    "additionalProperties": {"type": "string", "maxLength": 8192},
+                },
             },
             "required": ["uri"],
             "additionalProperties": False,
             "examples": [{"uri": "<returned-uri>"}],
         },
-        "annotations": {"readOnlyHint": True, "destructiveHint": False,
-                        "idempotentHint": True, "openWorldHint": False},
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     },
 ]
 PROPOSAL_TOOL = {
@@ -86,26 +129,48 @@ PROPOSAL_TOOL = {
                 "type": "object",
                 "required": ["name", "transport", "config"],
                 "properties": {
-                    "name": {"type": "string", "minLength": 1, "maxLength": 128,
-                                 "description": "MCP service display name"},
-                    "slug": {"type": "string", "minLength": 1, "maxLength": 64,
-                                 "description": "Stable unique service slug; optional"},
-                    "description": {"type": "string", "maxLength": 4000,
-                                 "description": "Service purpose and capabilities"},
-                    "tags": {"type": "array", "items": {"type": "string"},
-                                 "description": "Search tags"},
-                    "transport": {"enum": ["stdio", "streamable-http", "http", "sse", "rest"],
-                                 "description": "MCP transport; http normalizes to streamable-http"},
-                    "config": {"type": "object",
-                                 "description": "Transport config; auth.type=oauth, auth.auth_mode=pre_registration/prefer_cimd_fallback_dcr/cimd_only/dcr_only; pre_registration requires auth.client_id."},
-                    "source": {"type": "string", "maxLength": 128,
-                                 "description": "Configuration origin"},
-                    "purpose": {"type": "string", "maxLength": 4000,
-                                 "description": "Reason for proposing this service"},
-                    "declared_capabilities": {"type": "array", "items": {"type": "string"},
-                                 "description": "Expected MCP capabilities"},
-                    "requested_permissions": {"type": "array", "items": {"type": "string"},
-                                 "description": "Required filesystem/network/account permissions"},
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "MCP service display name",
+                    },
+                    "slug": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "Stable unique service slug; optional",
+                    },
+                    "description": {
+                        "type": "string",
+                        "maxLength": 4000,
+                        "description": "Service purpose and capabilities",
+                    },
+                    "tags": {"type": "array", "items": {"type": "string"}, "description": "Search tags"},
+                    "transport": {
+                        "enum": ["stdio", "streamable-http", "http", "sse", "rest"],
+                        "description": "MCP transport; http normalizes to streamable-http",
+                    },
+                    "config": {
+                        "type": "object",
+                        "description": "Transport config; auth.type=oauth, auth.auth_mode=pre_registration/prefer_cimd_fallback_dcr/cimd_only/dcr_only; pre_registration requires auth.client_id.",
+                    },
+                    "source": {"type": "string", "maxLength": 128, "description": "Configuration origin"},
+                    "purpose": {
+                        "type": "string",
+                        "maxLength": 4000,
+                        "description": "Reason for proposing this service",
+                    },
+                    "declared_capabilities": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Expected MCP capabilities",
+                    },
+                    "requested_permissions": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Required filesystem/network/account permissions",
+                    },
                 },
                 "additionalProperties": False,
             },
@@ -114,7 +179,9 @@ PROPOSAL_TOOL = {
                 "required": ["proposals"],
                 "properties": {
                     "proposals": {
-                        "type": "array", "minItems": 1, "maxItems": 100,
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 100,
                         "description": "1-100 proposals; same fields as single submission",
                         "items": {"type": "object"},
                     }
@@ -125,38 +192,60 @@ PROPOSAL_TOOL = {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": {"const": "list",
-                                  "description": "List proposal approval status"},
-                    "q": {"type": "string", "maxLength": 200,
-                                  "description": "Name/purpose/source keyword; empty=all"},
-                    "status": {"enum": ["", "pending", "incomplete", "approved", "rejected"],
-                                  "description": "Approval status filter; empty=all"},
-                    "page": {"type": "integer", "minimum": 1, "default": 1,
-                                  "description": "Page number (default 1)"},
-                    "page_size": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20,
-                                  "description": "1-200 (default 20)"},
+                    "action": {"const": "list", "description": "List proposal approval status"},
+                    "q": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": "Name/purpose/source keyword; empty=all",
+                    },
+                    "status": {
+                        "enum": ["", "pending", "incomplete", "approved", "rejected"],
+                        "description": "Approval status filter; empty=all",
+                    },
+                    "page": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 1,
+                        "description": "Page number (default 1)",
+                    },
+                    "page_size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "default": 20,
+                        "description": "1-200 (default 20)",
+                    },
                 },
                 "additionalProperties": False,
             },
         ],
-        "examples": [{"name": "Example", "transport": "streamable-http", "config": {
-            "url": "https://mcp.example/mcp", "auth": {"type": "oauth", "auth_mode": "cimd_only"},
-        }}],
+        "examples": [
+            {
+                "name": "Example",
+                "transport": "streamable-http",
+                "config": {
+                    "url": "https://mcp.example/mcp",
+                    "auth": {"type": "oauth", "auth_mode": "cimd_only"},
+                },
+            }
+        ],
     },
-    "annotations": {"readOnlyHint": False, "destructiveHint": False,
-                    "idempotentHint": False, "openWorldHint": False},
+    "annotations": {
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    },
 }
 
 
 def discovery_tools(token):
-    tools = list(DISCOVERY)
+    tools: list[dict[str, Any]] = list(DISCOVERY)
     if token and token.enable_resource_tools:
         tools.extend(RESOURCE_TOOLS)
     if token and token.enable_mcp_proposal:
         tools.append(PROPOSAL_TOOL)
     return tools
-
-
 
 
 def owner(user, token, request=None):
@@ -178,17 +267,22 @@ def owner(user, token, request=None):
 
 def bridge_heartbeat_policy(runtime):
     # Keep renewal/configuration sync bounded, including for older Bridge clients.
-    return {"heartbeat_seconds": runtime.bridge_heartbeat_seconds or 90,
-            "heartbeat_detection_enabled": runtime.bridge_missed_heartbeats > 0,
-            "missed_heartbeats": runtime.bridge_missed_heartbeats}
+    return {
+        "heartbeat_seconds": runtime.bridge_heartbeat_seconds or 90,
+        "heartbeat_detection_enabled": runtime.bridge_missed_heartbeats > 0,
+        "missed_heartbeats": runtime.bridge_missed_heartbeats,
+    }
 
 
 @router.post("/leases")
 async def create_lease(request: Request):
     user, token, _ = await authenticate_token(request)
     client_secret = secrets.token_urlsafe(32) if user is None else None
-    identity = owner(user, token, request) if user else (
-        "anonymous", hashlib.sha256(client_secret.encode()).hexdigest())
+    identity = (
+        owner(user, token, request)
+        if user
+        else ("anonymous", hashlib.sha256(cast(str, client_secret).encode()).hexdigest())
+    )
     runtime = request.app.state.runtime
     lease = runtime.create_lease(*identity, kind="bridge")
     ttl = runtime.lease_timeout(lease)
@@ -214,8 +308,9 @@ async def release(lease_id: str, request: Request):
         raise HTTPException(403, "Lease belongs to a different caller")
     gateway = request.app.state.gateway
     for bound in gateway.sessions.values():
-        if (lease_id in {bound.get("explicit_lease"), bound.get("lease")}
-                and bound["owner"] != owner(user, token, request)):
+        if lease_id in {bound.get("explicit_lease"), bound.get("lease")} and bound["owner"] != owner(
+            user, token, request
+        ):
             raise HTTPException(403, "Lease belongs to a different caller")
     return await gateway.disconnect_lease(lease_id)
 
@@ -227,6 +322,7 @@ class Gateway:
         self.retention = {}
         self.discovery = Discovery(self)
         from .embedded_resources import EmbeddedResources
+
         self.embedded = EmbeddedResources()
         self.resource_notifications = ResourceNotifications()
 
@@ -240,7 +336,9 @@ class Gateway:
             # Use the SDK public ASGI interface so its transport/task maps are
             # cleaned too; this is an internal revocation, not an authenticated call.
             transport = httpx.ASGITransport(app=protocol.session_manager.handle_request)
-            async with httpx.AsyncClient(transport=transport, base_url=self.app.state.config.public_url) as client:
+            async with httpx.AsyncClient(
+                transport=transport, base_url=self.app.state.config.public_url
+            ) as client:
                 response = await client.delete("/mcp", headers={"Mcp-Session-Id": sid})
                 if response.status_code not in {200, 204, 404}:
                     response.raise_for_status()
@@ -249,8 +347,11 @@ class Gateway:
         """Release a permit and its session bindings; never replay failed cleanup."""
         runtime = self.app.state.runtime
         released = lease_id in runtime.leases
-        sessions = [(sid, bound) for sid, bound in self.sessions.items()
-                    if lease_id in {bound.get("lease"), bound.get("explicit_lease")}]
+        sessions = [
+            (sid, bound)
+            for sid, bound in self.sessions.items()
+            if lease_id in {bound.get("lease"), bound.get("explicit_lease")}
+        ]
         targets = {lease_id} | {bound["lease"] for _, bound in sessions}
         affected = [i for i in runtime.instances.values() if i.refs & targets]
         # Revoke routing before the first await: a request must not recreate a lease
@@ -272,15 +373,30 @@ class Gateway:
                 cleanup_ok = False
         instances = []
         for instance in affected:
-            outcome = ("stopped" if instance.closed.is_set() else
-                       "shared" if instance.refs else
-                       "draining" if instance.phase in {"draining", "stopping"} else "kept_alive")
-            instances.append({
-                "server_id": instance.spec.id, "generation": instance.generation,
-                "outcome": outcome, "lease_count": len(instance.refs),
-            })
-        return {"ok": cleanup_ok, "released": released, "already_released": not released,
-                "session_cleanup_ok": cleanup_ok, "instances": instances}
+            outcome = (
+                "stopped"
+                if instance.closed.is_set()
+                else "shared"
+                if instance.refs
+                else "draining"
+                if instance.phase in {"draining", "stopping"}
+                else "kept_alive"
+            )
+            instances.append(
+                {
+                    "server_id": instance.spec.id,
+                    "generation": instance.generation,
+                    "outcome": outcome,
+                    "lease_count": len(instance.refs),
+                }
+            )
+        return {
+            "ok": cleanup_ok,
+            "released": released,
+            "already_released": not released,
+            "session_cleanup_ok": cleanup_ok,
+            "instances": instances,
+        }
 
     async def revoke(self, *, token_id):
         for item in list(self.embedded.items.values()):
@@ -298,7 +414,7 @@ class Gateway:
 
     async def reap(self):
         self.embedded.prune()
-        for uri, item in list(self.embedded.items.items()):
+        for _uri, item in list(self.embedded.items.items()):
             kind, key = item["namespace"]
             lease = self.app.state.runtime.leases.get(key) if kind == "lease" else None
             if kind == "lease" and (lease is None or self.app.state.runtime.lease_expired(lease)):
@@ -311,26 +427,37 @@ class Gateway:
         valid = set()
         if token_ids:
             async with self.app.state.db.session() as session:
-                rows = await session.execute(select(ApiToken, User).join(User, User.id == ApiToken.user_id)
-                                             .where(ApiToken.id.in_(token_ids)))
-                valid = {(user.id, token.id) for token, user in rows
-                         if not user.disabled and not token.disabled and not expired(token.expires_at)}
+                rows = await session.execute(
+                    select(ApiToken, User)
+                    .join(User, User.id == ApiToken.user_id)
+                    .where(ApiToken.id.in_(token_ids))
+                )
+                valid = {
+                    (user.id, token.id)
+                    for token, user in rows
+                    if not user.disabled and not token.disabled and not expired(token.expires_at)
+                }
         # Validate only the snapshot included in the query. A connection can
         # arrive while the database yields and must be checked on the next pass.
         for sid, bound in sessions:
-            if (self.sessions.get(sid) is bound and bound["owner"][0] != "anonymous"
-                    and bound["owner"] not in valid):
+            if (
+                self.sessions.get(sid) is bound
+                and bound["owner"][0] != "anonymous"
+                and bound["owner"] not in valid
+            ):
                 await self.close_session(sid)
         for identity, lease_id in retention:
-            if (self.retention.get(identity) == lease_id and identity[0] != "anonymous"
-                    and identity not in valid):
+            if (
+                self.retention.get(identity) == lease_id
+                and identity[0] != "anonymous"
+                and identity not in valid
+            ):
                 self.retention.pop(identity, None)
                 await runtime.release(lease_id)
         for sid, bound in list(self.sessions.items()):
             lease_id = bound.get("explicit_lease") or bound["lease"]
             lease = runtime.leases.get(lease_id)
-            if (self.sessions.get(sid) is bound
-                    and (lease is None or runtime.lease_expired(lease))):
+            if self.sessions.get(sid) is bound and (lease is None or runtime.lease_expired(lease)):
                 await self.disconnect_lease(lease_id)
         for key, lease_id in list(self.retention.items()):
             lease = runtime.leases.get(lease_id)
@@ -346,7 +473,9 @@ class Gateway:
         catalog = self.app.state.catalog
         user_id = user.id if user else None
         indexed_scopes = scopes if scopes is not None else await catalog.index_scopes(rows, user_id)
-        indexed = indexed if indexed is not None else await catalog.index.get_summaries(indexed_scopes.values())
+        indexed = (
+            indexed if indexed is not None else await catalog.index.get_summaries(indexed_scopes.values())
+        )
         signatures = []
         for row in rows:
             cache = indexed.get(row.id)
@@ -355,24 +484,44 @@ class Gateway:
             stamp = cache.get("cache_at")
             if hasattr(stamp, "isoformat"):
                 stamp = stamp.isoformat()
-            signatures.append((row.id, row.revision, row.mode, cache.get("cache_status"), stamp,
-                cache.get("cache_generation"), indexed_scopes[row.id].credential_generation,
-                cache.get("generation"), cache.get("control_epoch")))
+            signatures.append(
+                (
+                    row.id,
+                    row.revision,
+                    row.mode,
+                    cache.get("cache_status"),
+                    stamp,
+                    cache.get("cache_generation"),
+                    indexed_scopes[row.id].credential_generation,
+                    cache.get("generation"),
+                    cache.get("control_epoch"),
+                )
+            )
         return (
-            owner(user, token, request), getattr(user, "auth_version", None), getattr(user, "role", None),
-            getattr(token, "enable_resource_tools", None), getattr(token, "enable_mcp_proposal", None),
-            getattr(token, "discovery_mode", None), tuple(sorted(signatures)),
+            owner(user, token, request),
+            getattr(user, "auth_version", None),
+            getattr(user, "role", None),
+            getattr(token, "enable_resource_tools", None),
+            getattr(token, "enable_mcp_proposal", None),
+            getattr(token, "discovery_mode", None),
+            tuple(sorted(signatures)),
         )
 
     @staticmethod
     def fast_search_scope(request, user, token, allowed, version):
-        allowed_hash = hashlib.sha256(json.dumps(
-            sorted(allowed) if allowed is not None else "*", separators=(",", ":")).encode()).hexdigest()
+        allowed_hash = hashlib.sha256(
+            json.dumps(sorted(allowed) if allowed is not None else "*", separators=(",", ":")).encode()
+        ).hexdigest()
         return (
-            "directory-v1", owner(user, token, request), getattr(user, "auth_version", None),
-            getattr(user, "role", None), getattr(token, "enable_resource_tools", None),
-            getattr(token, "enable_mcp_proposal", None), getattr(token, "discovery_mode", None),
-            allowed_hash, version,
+            "directory-v1",
+            owner(user, token, request),
+            getattr(user, "auth_version", None),
+            getattr(user, "role", None),
+            getattr(token, "enable_resource_tools", None),
+            getattr(token, "enable_mcp_proposal", None),
+            getattr(token, "discovery_mode", None),
+            allowed_hash,
+            version,
         )
 
     async def revalidate_search_scope(self, request, expected_scope):
@@ -385,8 +534,11 @@ class Gateway:
             if self.fast_search_scope(request, user, token, allowed, version) != expected_scope:
                 raise GatewayError("permission_revoked", "MCP permission or catalog changed during search")
             return
-        rows = [row for row in await self.app.state.catalog.rows(ids=allowed, metadata_only=True)
-                if row.mode != "disabled"]
+        rows = [
+            row
+            for row in await self.app.state.catalog.rows(ids=allowed, metadata_only=True)
+            if row.mode != "disabled"
+        ]
         if await self.search_scope(request, user, token, rows) != expected_scope:
             raise GatewayError("permission_revoked", "MCP permission or catalog changed during search")
 
@@ -462,6 +614,7 @@ class Gateway:
 
     async def embedded_injection_enabled(self):
         from .database import get_setting
+
         enabled = await get_setting(self.app.state.db, "embedded_resource.inject", False) is True
         if not enabled and self.embedded.items:
             self.embedded.clear()
@@ -489,19 +642,29 @@ class Gateway:
             return value
         namespace = self.resource_session(request, user, token)
         if namespace is None:
-            value.content.append(types.TextContent(type="text", text=(
-                "Embedded resource was not cached: no stable session or lease is available. "
-                "Use an authenticated client or an explicit MCP Manager lease."
-            )))
+            value.content.append(
+                types.TextContent(
+                    type="text",
+                    text=(
+                        "Embedded resource was not cached: no stable session or lease is available. "
+                        "Use an authenticated client or an explicit MCP Manager lease."
+                    ),
+                )
+            )
             return value
         uris, skipped = self.embedded.capture(namespace, scope, value)
         hints = [
-            "Temporary embedded resource: " + uri
-            + '. Read using resources/read or gateway_read_resource({"uri": "' + uri + '"}) in this session.'
+            "Temporary embedded resource: "
+            + uri
+            + '. Read using resources/read or gateway_read_resource({"uri": "'
+            + uri
+            + '"}) in this session.'
             for uri in uris
         ]
         if skipped:
-            hints.append("Some embedded resources exceed the temporary cache limit; original response blocks are retained.")
+            hints.append(
+                "Some embedded resources exceed the temporary cache limit; original response blocks are retained."
+            )
         if hints:
             value.content.append(types.TextContent(type="text", text="\n".join(hints)))
         return value
@@ -517,18 +680,23 @@ class Gateway:
             return await self._call_tool(ctx, params)
         except Exception as exc:
             from jsonschema import ValidationError
+
             if not isinstance(exc, (GatewayError, ValueError, HTTPException, ValidationError)):
                 raise
             message = exc.message if isinstance(exc, ValidationError) else str(getattr(exc, "detail", exc))
             error = {"code": getattr(exc, "code", "invalid_request"), "message": message}
             if hasattr(exc, "details"):
-                return result_json({"error": error | exc.details}, error=True)
-            return types.CallToolResult(isError=True,
-                content=[types.TextContent(type="text", text=message)], structuredContent={"error": error})
+                return result_json({"error": error | cast(Any, exc).details}, error=True)
+            return types.CallToolResult(
+                is_error=True,
+                content=[types.TextContent(type="text", text=message)],
+                structured_content={"error": error},
+            )
 
     async def _call_tool(self, ctx, params):
         request = ctx.request
         user, token, _ = await self.principal(request)
+        token = cast(Any, token)  # discovery implies a token; narrowed by truthiness below
         name, arguments = params.name, params.arguments or {}
         discovery = token and token.discovery_mode == "discovery"
         if discovery and name == "gateway_mcp_proposals":
@@ -536,7 +704,8 @@ class Gateway:
                 raise GatewayError("forbidden", "This administrator token cannot access MCP proposals")
             if isinstance(arguments, dict) and arguments.get("action") == "list":
                 result = await list_proposals(
-                    self.app, user,
+                    self.app,
+                    user,
                     q=str(arguments.get("q", "")),
                     status=str(arguments.get("status", "")),
                     page=int(arguments.get("page", 1)),
@@ -547,10 +716,16 @@ class Gateway:
             try:
                 fresh_user, fresh_token, _allowed = await self.principal(request)
             except HTTPException:
-                raise GatewayError("permission_revoked", "Gateway authorization changed during proposal operation") from None
-            if (owner(fresh_user, fresh_token, request) != owner(user, token, request)
-                    or not fresh_user or fresh_user.role != "admin"
-                    or not fresh_token or not fresh_token.enable_mcp_proposal):
+                raise GatewayError(
+                    "permission_revoked", "Gateway authorization changed during proposal operation"
+                ) from None
+            if (
+                owner(fresh_user, fresh_token, request) != owner(user, token, request)
+                or not fresh_user
+                or fresh_user.role != "admin"
+                or not fresh_token
+                or not fresh_token.enable_mcp_proposal
+            ):
                 raise GatewayError("permission_revoked", "MCP proposal permission changed")
             return result_json(result)
         if discovery and name in {"gateway_search_mcps", "gateway_search_tools"}:
@@ -562,13 +737,16 @@ class Gateway:
             return await self.execute_exact(request, user, token, name, arguments, discovery=discovery)
         if discovery and token.enable_resource_tools and name == "gateway_search_resources":
             from .resource_discovery import resource_page
+
             return await resource_page(self, request, arguments)
         if discovery and token.enable_resource_tools and name == "gateway_read_resource":
             try:
-                Draft202012Validator(RESOURCE_TOOLS[1]["inputSchema"]).validate(arguments)
+                Draft202012Validator(cast(Any, RESOURCE_TOOLS[1]["inputSchema"])).validate(arguments)
             except ValidationError as exc:
                 raise validation_error(exc, name="gateway_read_resource") from None
-            rows = await self.app.state.catalog.rows(ids=(await self.principal(request))[2], metadata_only=True)
+            rows = await self.app.state.catalog.rows(
+                ids=(await self.principal(request))[2], metadata_only=True
+            )
             return await self.read_resource_tool(
                 request, user, token, rows, arguments["uri"], arguments.get("arguments", {})
             )
@@ -587,15 +765,27 @@ class Gateway:
                     raise ValueError("Tool not found in authorized catalog")
                 return result_json(dict(exact, name=query))
             matches = [
-                {"name": tool["gateway_name"], "description": tool.get("description", ""),
-                 "mcp": next((row["name"] for row in body["mcps"]
-                              if alias(row["slug"], tool["name"]) == tool["gateway_name"]), "")}
+                {
+                    "name": tool["gateway_name"],
+                    "description": tool.get("description", ""),
+                    "mcp": next(
+                        (
+                            row["name"]
+                            for row in body["mcps"]
+                            if alias(row["slug"], tool["name"]) == tool["gateway_name"]
+                        ),
+                        "",
+                    ),
+                }
                 for tool in body["tools"]
             ]
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=json.dumps(matches, ensure_ascii=False))],
-                structuredContent={"items": matches, "total": body["total"],
-                                   "next_cursor": body.get("next_cursor")},
+                structured_content={
+                    "items": matches,
+                    "total": body["total"],
+                    "next_cursor": body.get("next_cursor"),
+                },
             )
         user, token, rows, entries = await self.directory(request)
         if discovery and name in {"gateway_search_mcps", "gateway_search_tools"}:
@@ -617,8 +807,15 @@ class Gateway:
                 raise GatewayError("permission_revoked", "MCP permission or configuration changed")
 
         try:
-            result = await self.app.state.catalog.call(row, self.lease(request, user, token), tool["name"],
-                                                       arguments, user=user, token=token, authorize=authorize)
+            result = await self.app.state.catalog.call(
+                row,
+                self.lease(request, user, token),
+                tool["name"],
+                arguments,
+                user=user,
+                token=token,
+                authorize=authorize,
+            )
         except ValidationError as exc:
             if discovery:
                 raise validation_error(exc, name=name) from None
@@ -627,12 +824,19 @@ class Gateway:
 
     async def legacy_resource_page(self, request, user, token, rows, arguments):
         expected_scope = await self.search_scope(request, user, token, rows)
-        authorize_search = lambda: self.revalidate_search_scope(request, expected_scope)
+
+        def authorize_search():
+            return self.revalidate_search_scope(request, expected_scope)
+
         await authorize_search()
         mcp_query = str(arguments.get("mcp", ""))
         keyword = str(arguments.get("keyword", "")).strip()
-        cached = lambda row: self.app.state.catalog.cached_view(row, user.id if user else None)
+
+        def cached(row):
+            return self.app.state.catalog.cached_view(row, user.id if user else None)
+
         from .resource_discovery import matches, public_summary
+
         items = resource_index(rows, cached, mcp=mcp_query)
         filter_arguments = {**arguments, "keyword": ""}
         items = [item for item in items if matches(item, filter_arguments)]
@@ -640,39 +844,57 @@ class Gateway:
         if keyword and arguments.get("match", "fuzzy") == "fuzzy":
             literal = [item for item in items if matches(item, arguments)]
             literal_keys = {
-                json.dumps(item, sort_keys=True, ensure_ascii=False, default=str)
-                for item in literal
+                json.dumps(item, sort_keys=True, ensure_ascii=False, default=str) for item in literal
             }
             documents = []
             keyed = {}
             providers = {row.id: row for row in rows}
             for item in items:
                 document_id = hashlib.sha256(
-                    json.dumps([item.get("mcp", {}).get("id"), item.get("kind"),
-                                item.get("uri") or item.get("uriTemplate") or item.get("name")],
-                               ensure_ascii=False).encode()
+                    json.dumps(
+                        [
+                            item.get("mcp", {}).get("id"),
+                            item.get("kind"),
+                            item.get("uri") or item.get("uriTemplate") or item.get("name"),
+                        ],
+                        ensure_ascii=False,
+                    ).encode()
                 ).hexdigest()
                 keyed[document_id] = item
                 from .discovery import resource_search_document
+
                 provider = providers[item["mcp"]["id"]]
                 kind = {"resource": "resources", "template": "templates", "prompt": "prompts"}[item["kind"]]
                 exact = item["name"] if kind == "prompts" else item.get("uri", item.get("uriTemplate", ""))
                 exact = exact.removeprefix("mcp-manager://" + provider.id + "/")
-                documents.append({"id": document_id, "text": json.dumps(resource_search_document(item), ensure_ascii=False),
-                                  "cache_ref": [provider.id, provider.revision],
-                                  "cache_capability": [provider.id, catalog_owner(provider.isolation, user.id if user else None),
-                                                       kind, hashlib.sha256(exact.encode()).hexdigest()]})
+                documents.append(
+                    {
+                        "id": document_id,
+                        "text": json.dumps(resource_search_document(item), ensure_ascii=False),
+                        "cache_ref": [provider.id, provider.revision],
+                        "cache_capability": [
+                            provider.id,
+                            catalog_owner(provider.isolation, user.id if user else None),
+                            kind,
+                            hashlib.sha256(exact.encode()).hexdigest(),
+                        ],
+                    }
+                )
             from .embedding_api import load_embedding_config
+
             config = await load_embedding_config(self.app.state)
             scope = hashlib.sha256(
-                json.dumps([user.id if user else "anonymous", token.id if token else "", "resources"]).encode()
+                json.dumps(
+                    [user.id if user else "anonymous", token.id if token else "", "resources"]
+                ).encode()
             ).hexdigest()
             await authorize_search()
             scores, search = await self.app.state.embeddings.scores(
                 scope, documents, keyword, config, authorize=authorize_search
             )
             items = [
-                item for document_id, item in keyed.items()
+                item
+                for document_id, item in keyed.items()
                 if document_id in scores
                 or json.dumps(item, sort_keys=True, ensure_ascii=False, default=str) in literal_keys
             ]
@@ -682,27 +904,50 @@ class Gateway:
         if keyword and arguments.get("match", "fuzzy") != "fuzzy":
             items = [item for item in items if matches(item, arguments)]
         await authorize_search()
-        selected = [row for row in rows if not mcp_query or mcp_query == "*" or
-                    mcp_query.casefold() in (row.id + " " + row.slug + " " + row.name).casefold()]
+        selected = [
+            row
+            for row in rows
+            if not mcp_query
+            or mcp_query == "*"
+            or mcp_query.casefold() in (row.id + " " + row.slug + " " + row.name).casefold()
+        ]
         temporary = await self.temporary_summaries(request, user, token, selected)
         providers = {row.id: row for row in selected}
-        items = [item for server, value in temporary
-                 if matches(item := public_summary(providers[server], "resource", value), arguments)] + items
+        items = [
+            item
+            for server, value in temporary
+            if matches(item := public_summary(providers[server], "resource", value), arguments)
+        ] + items
         await authorize_search()
         from .paging import bounded_mcp_page
         from .tool_index import fingerprint
+
         # Cursor is not itself part of the query binding.
-        version = fingerprint([expected_scope, temporary, {k: v for k, v in arguments.items() if k != "cursor"}, "legacy-resources"])
+        version = fingerprint(
+            [
+                expected_scope,
+                temporary,
+                {k: v for k, v in arguments.items() if k != "cursor"},
+                "legacy-resources",
+            ]
+        )
+
         def envelope(page):
             return result_json(page | {"count": page["returned"], "search": search})
-        page = await asyncio.to_thread(bounded_mcp_page, items, envelope=envelope,
-            cursor=arguments.get("cursor"), limit=arguments.get("limit", 20), version=version,
-            signing_key=self.app.state.config.jwt_secret)
+
+        page = await asyncio.to_thread(
+            bounded_mcp_page,
+            items,
+            envelope=envelope,
+            cursor=arguments.get("cursor"),
+            limit=arguments.get("limit", 20),
+            version=version,
+            signing_key=self.app.state.config.jwt_secret,
+        )
         await authorize_search()
         if await self.temporary_summaries(request, user, token, selected) != temporary:
             raise GatewayError("catalog_changed", "Temporary resource catalog changed during search")
         return await asyncio.to_thread(envelope, page)
-
 
     async def resolve_authorized_tool(self, request, gateway_name):
         """Return the exact persisted reference; never build an unrelated tool contract."""
@@ -715,8 +960,9 @@ class Gateway:
         from .catalog_operations import operation
 
         async with operation(self.app.state.catalog, kind="call") as health:
-            return await self._execute_exact(request, user, token, name, arguments,
-                                             discovery=discovery, health=health)
+            return await self._execute_exact(
+                request, user, token, name, arguments, discovery=discovery, health=health
+            )
 
     async def _execute_exact(self, request, user, token, name, arguments, *, discovery=False, health):
         catalog = self.app.state.catalog
@@ -728,11 +974,16 @@ class Gateway:
             except HTTPException:
                 raise GatewayError("permission_revoked", "Gateway authorization changed") from None
             fresh = await catalog.get(target.id, metadata_only=True)
-            if (owner(fresh_user, fresh_token, request) != identity or target.id not in allowed
-                    or fresh.revision != target.revision):
+            if (
+                owner(fresh_user, fresh_token, request) != identity
+                or target.id not in allowed
+                or fresh.revision != target.revision
+            ):
                 raise GatewayError("permission_revoked", "MCP permission or configuration changed")
-            if scope is not None and await catalog.index_scope(
-                    fresh, fresh_user.id if fresh_user else None) != scope:
+            if (
+                scope is not None
+                and await catalog.index_scope(fresh, fresh_user.id if fresh_user else None) != scope
+            ):
                 raise GatewayError("credential_changed", "MCP credentials changed during exact call")
 
         ref = await self.resolve_authorized_tool(request, name)
@@ -745,30 +996,39 @@ class Gateway:
             if row.auth_type == "oauth":
                 # Renew before freezing the execution scope, never after dispatch.
                 _spec, prepared_scope = await catalog.prepare_scope(
-                    row, user.id if user else None, authorize=lambda: authorize_scope(row),
+                    row,
+                    user.id if user else None,
+                    authorize=lambda: authorize_scope(row),
                 )
                 if prepared_scope != expected_scope:
                     expected_scope = prepared_scope
                     await catalog.ensure_ready(
-                        row, user.id if user else None,
+                        row,
+                        user.id if user else None,
                         authorize=lambda: authorize_scope(row),
                     )
                     fresh_ref = await self.resolve_authorized_tool(request, name)
                     if fresh_ref is None:
-                        raise GatewayError("tool_not_found", "Tool is absent from the refreshed MCP directory")
+                        raise GatewayError(
+                            "tool_not_found", "Tool is absent from the refreshed MCP directory"
+                        )
                     expected_scope = await catalog.index.get_generation_scope(fresh_ref.generation)
                     original_name = fresh_ref.original_name
         else:
             # Compatibility only: old aliases select candidate service metadata, never all schemas.
             _fresh_user, _fresh_token, allowed = await self.principal(request)
-            candidates = [row for row in await catalog.rows(ids=allowed, metadata_only=True)
-                          if name.startswith((row.id + "__", (row.slug + "__")[:47]))]
+            candidates = [
+                row
+                for row in await catalog.rows(ids=allowed, metadata_only=True)
+                if name.startswith((row.id + "__", (row.slug + "__")[:47]))
+            ]
             row, original_name = None, None
             for candidate in candidates:
                 if candidate.mode != "disabled" and candidate.auth_type == "oauth":
                     await health.bind(await catalog.get(candidate.id), user.id if user else None)
                     _spec, scope = await catalog.prepare_scope(
-                        await catalog.get(candidate.id), user.id if user else None,
+                        await catalog.get(candidate.id),
+                        user.id if user else None,
                         authorize=lambda candidate=candidate: authorize_scope(candidate),
                     )
                 else:
@@ -777,15 +1037,19 @@ class Gateway:
                 if candidate.mode == "disabled":
                     continue
                 if (summary and summary["cache_status"] != "ready") or (
-                    not summary and catalog.cached_view(candidate, user.id if user else None)["cache_status"] != "ready"
+                    not summary
+                    and catalog.cached_view(candidate, user.id if user else None)["cache_status"] != "ready"
                 ):
+
                     async def authorize_recovery(candidate=candidate):
                         # Read-only discovery validates its own fresh credential scope.
                         await authorize_scope(candidate)
 
                     await authorize_recovery()
                     await catalog.ensure_ready(
-                        await catalog.get(candidate.id), user.id if user else None, authorize=authorize_recovery,
+                        await catalog.get(candidate.id),
+                        user.id if user else None,
+                        authorize=authorize_recovery,
                     )
                     recovered = await self.resolve_authorized_tool(request, name)
                     if recovered:
@@ -798,10 +1062,14 @@ class Gateway:
                 for tool in catalog.cached_view(candidate, user.id if user else None)["tools"]:
                     if name in {alias(candidate.slug, tool["name"]), candidate.id + "__" + tool["name"]}:
                         if row is not None:
-                            raise GatewayError("catalog_route_conflict", "Gateway name has multiple authorized routes")
+                            raise GatewayError(
+                                "catalog_route_conflict", "Gateway name has multiple authorized routes"
+                            )
                         row, original_name = candidate, tool["name"]
             if row is None:
-                raise GatewayError("tool_not_found", "Tool not found in authorized cache; ask an administrator to refresh")
+                raise GatewayError(
+                    "tool_not_found", "Tool not found in authorized cache; ask an administrator to refresh"
+                )
             row = await catalog.get(row.id)
         await health.bind(row, user.id if user else None)
 
@@ -814,17 +1082,31 @@ class Gateway:
             await authorize()
             original_count = len(raw_result.get("content", []))
             response = await self.capture_embedded(
-                request, user, token, row, raw_result, scope=call_scope, authorize=authorize,
+                request,
+                user,
+                token,
+                row,
+                raw_result,
+                scope=call_scope,
+                authorize=authorize,
             )
-            added_content = [block.model_dump(mode="json", by_alias=True, exclude_none=True)
-                             for block in response.content[original_count:]]
+            added_content = [
+                block.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for block in response.content[original_count:]
+            ]
             return response, added_content
 
         await authorize()
         try:
             result = await catalog.call(
-                row, self.lease(request, user, token), original_name, arguments,
-                user=user, token=token, authorize=authorize, response_processor=process_response,
+                row,
+                self.lease(request, user, token),
+                original_name,
+                arguments,
+                user=user,
+                token=token,
+                authorize=authorize,
+                response_processor=process_response,
             )
         except ValidationError as exc:
             if discovery:
@@ -851,7 +1133,7 @@ class Gateway:
         await self.ensure(request, row)
         await health.bind(row, user.id if user else None)
         prefix = "mcp-manager://" + row.id + "/"
-        original = uri[len(prefix):]
+        original = uri[len(prefix) :]
         if original.startswith("_embedded/"):
             health.discard = True
             if not await self.embedded_injection_enabled():
@@ -862,10 +1144,14 @@ class Gateway:
             namespace = self.resource_session(request, user, token)
             value = self.embedded.read(namespace, scope, uri)
             if value is None or row.mode == "disabled":
-                raise GatewayError("resource_not_found", "Temporary resource expired or is not authorized in this session")
+                raise GatewayError(
+                    "resource_not_found", "Temporary resource expired or is not authorized in this session"
+                )
             await self.ensure(request, row)
-            if (await catalog.index_scope(row, user.id if user else None) != scope
-                    or self.resource_session(request, user, token) != namespace):
+            if (
+                await catalog.index_scope(row, user.id if user else None) != scope
+                or self.resource_session(request, user, token) != namespace
+            ):
                 raise GatewayError("credential_changed", "Temporary resource scope changed during read")
             if not await self.embedded_injection_enabled():
                 raise GatewayError("resource_not_found", "Temporary resource injection is disabled")
@@ -876,15 +1162,31 @@ class Gateway:
 
             scope = await catalog.index_scope(row, user.id if user else None)
             indexed = await catalog.index.has_scope(scope)
-            resource = await catalog.index.has_capability(scope, kind="resources", name=original) if indexed else next(
-                (item for item in catalog.cached_view(row, user.id if user else None)["resources"]
-                 if item["uri"] == original), None
+            resource = (
+                await catalog.index.has_capability(scope, kind="resources", name=original)
+                if indexed
+                else next(
+                    (
+                        item
+                        for item in catalog.cached_view(row, user.id if user else None)["resources"]
+                        if item["uri"] == original
+                    ),
+                    None,
+                )
             )
             if not resource:
-                name = unquote(original[len(prompt_prefix):])
-                definition = await catalog.index.has_capability(scope, kind="prompts", name=name) if indexed else next(
-                    (item for item in catalog.cached_view(row, user.id if user else None)["prompts"]
-                     if item["name"] == name), None
+                name = unquote(original[len(prompt_prefix) :])
+                definition = (
+                    await catalog.index.has_capability(scope, kind="prompts", name=name)
+                    if indexed
+                    else next(
+                        (
+                            item
+                            for item in catalog.cached_view(row, user.id if user else None)["prompts"]
+                            if item["name"] == name
+                        ),
+                        None,
+                    )
                 )
                 if original != prompt_uri(row, name) or not definition:
                     raise GatewayError("prompt_not_found", "Prompt not found in authorized catalog")
@@ -899,22 +1201,26 @@ class Gateway:
             raise GatewayError("invalid_arguments", "arguments are supported only for prompt URIs")
         result = await self.app.state.runtime.perform(
             await catalog.spec(row, user.id if user else None),
-            self.lease(request, user, token).id, "read_resource", original,
+            self.lease(request, user, token).id,
+            "read_resource",
+            original,
             authorize=lambda: self.ensure(request, row),
         )
         await self.ensure(request, row)
-        result = dict(result, contents=[
-            dict(content, uri=prefix + content["uri"])
-            for content in result.get("contents", [])
-        ])
+        result = dict(
+            result,
+            contents=[dict(content, uri=prefix + content["uri"]) for content in result.get("contents", [])],
+        )
         return row, result
 
     async def read_resource_tool(self, request, user, token, rows, uri, arguments=None):
         row, result = await self.resource_value(request, user, token, rows, uri, arguments)
-        return result_json({
-            "mcp": {"id": row.id, "name": row.name, "slug": row.slug},
-            **result,
-        })
+        return result_json(
+            {
+                "mcp": {"id": row.id, "name": row.name, "slug": row.slug},
+                **result,
+            }
+        )
 
     async def native_resources_exposed(self):
         from .database import get_setting
@@ -939,48 +1245,74 @@ class Gateway:
         expected = await self.search_scope(ctx.request, user, token, rows)
         scopes = await catalog.index_scopes(rows, user.id if user else None)
         indexed = await catalog.index.get_summaries(scopes.values())
-        temporary = await self.temporary_summaries(ctx.request, user, token, rows) if kind == "resources" else []
+        temporary = (
+            await self.temporary_summaries(ctx.request, user, token, rows) if kind == "resources" else []
+        )
         version = fingerprint([expected, "native", kind, temporary])
         cursor = getattr(params, "cursor", None)
         offset = decode_cursor(cursor, version, catalog.config.jwt_secret)
-        leading = temporary[offset:offset + 50]
+        leading = temporary[offset : offset + 50]
         static_offset = max(0, offset - len(temporary))
         static_limit = 50 - len(leading)
-        legacy = [row for row in rows if row.id not in indexed
-                  and catalog.cached_view(row, user.id if user else None)[kind]]
+        legacy = [
+            row
+            for row in rows
+            if row.id not in indexed and catalog.cached_view(row, user.id if user else None)[kind]
+        ]
         by_id = {row.id: row for row in rows}
         generations = [item["generation"] for item in indexed.values() if item.get("generation")]
         if legacy:
             total, entries = await catalog.index.query_tool_entries(generations, kind=kind, limit=1001)
             records = [(by_id[entry.server_id], entry) for entry in entries]
             for row in legacy:
-                records.extend((row, value) for value in catalog.cached_view(row, user.id if user else None)[kind])
+                records.extend(
+                    (row, value) for value in catalog.cached_view(row, user.id if user else None)[kind]
+                )
             if len(records) > 1000 or total > 1000:
-                raise GatewayError("catalog_migration_required", "Legacy catalogs need explicit upgrade before large native listings")
-            records.sort(key=lambda pair: (pair[0].slug, (
-                pair[1].get("uri", pair[1].get("uriTemplate", pair[1].get("name", "")))
-                if isinstance(pair[1], dict) else pair[1].original_name
-            )))
-            total, selected = len(records), records[static_offset:static_offset + static_limit]
+                raise GatewayError(
+                    "catalog_migration_required",
+                    "Legacy catalogs need explicit upgrade before large native listings",
+                )
+            records.sort(
+                key=lambda pair: (
+                    pair[0].slug,
+                    (
+                        pair[1].get("uri", pair[1].get("uriTemplate", pair[1].get("name", "")))
+                        if isinstance(pair[1], dict)
+                        else pair[1].original_name
+                    ),
+                )
+            )
+            total, selected = len(records), records[static_offset : static_offset + static_limit]
         else:
             total, entries = await catalog.index.query_tool_entries(
                 generations, kind=kind, offset=static_offset, limit=static_limit
             )
             selected = [(by_id[entry.server_id], entry) for entry in entries]
         total += len(temporary)
-        selected = [(by_id[server_id], dict(value, _mmg_temporary=True))
-                    for server_id, value in leading] + selected
+        selected = [
+            (by_id[server_id], dict(value, _mmg_temporary=True)) for server_id, value in leading
+        ] + selected
         if cursor and offset >= total:
             raise GatewayError("invalid_cursor", "Native cursor is outside the result")
+
         def envelope(page):
             return result_type.model_validate({field: page["items"], "nextCursor": page["next_cursor"]})
+
         builder = await asyncio.to_thread(
-            McpPageBuilder, total=total, offset=offset, limit=50, version=version,
-            signing_key=catalog.config.jwt_secret, envelope=envelope,
+            McpPageBuilder,
+            total=total,
+            offset=offset,
+            limit=50,
+            version=version,
+            signing_key=catalog.config.jwt_secret,
+            envelope=envelope,
         )
         for row, entry in selected:
-            original = dict(entry) if isinstance(entry, dict) else await catalog.index.get_definition(
-                scopes[row.id], kind=kind, name=entry.original_name
+            original = (
+                dict(entry)
+                if isinstance(entry, dict)
+                else await catalog.index.get_definition(scopes[row.id], kind=kind, name=entry.original_name)
             )
             if original is None:
                 raise GatewayError("catalog_changed", "Catalog changed during native paging")
@@ -990,12 +1322,17 @@ class Gateway:
                 if not original.pop("_mmg_temporary", False):
                     original = dict(original, uri="mcp-manager://" + row.id + "/" + original["uri"])
             else:
-                original = dict(original, uriTemplate="mcp-manager://" + row.id + "/" + original["uriTemplate"])
+                original = dict(
+                    original, uriTemplate="mcp-manager://" + row.id + "/" + original["uriTemplate"]
+                )
             value = await asyncio.to_thread(entry_type.model_validate, original)
             if not await asyncio.to_thread(builder.add, value):
                 break
         await self.revalidate_search_scope(ctx.request, expected)
-        if kind == "resources" and await self.temporary_summaries(ctx.request, user, token, rows) != temporary:
+        if (
+            kind == "resources"
+            and await self.temporary_summaries(ctx.request, user, token, rows) != temporary
+        ):
             raise GatewayError("catalog_changed", "Temporary resource catalog changed during paging")
         if kind != "tools" and not await self.native_resources_exposed():
             return result_type.model_validate({field: []})
@@ -1015,8 +1352,9 @@ class Gateway:
         except (GatewayError, ValueError, HTTPException) as exc:
             code = getattr(exc, "code", "invalid_request")
             message = str(getattr(exc, "detail", exc))
-            raise MCPError(code=-32602 if code == "invalid_arguments" else -32000,
-                           message=message, data={"code": code}) from None
+            raise MCPError(
+                code=-32602 if code == "invalid_arguments" else -32000, message=message, data={"code": code}
+            ) from None
         return types.ReadResourceResult.model_validate(result)
 
     async def ensure(self, request, row):
@@ -1047,12 +1385,17 @@ class Gateway:
             expected_scope = await catalog.index.get_generation_scope(ref.generation)
             row = await catalog.get(expected_scope.server_id)
             original_name = ref.original_name
-            definition = await catalog.index.get_definition(expected_scope, kind="prompts", name=original_name)
+            definition = await catalog.index.get_definition(
+                expected_scope, kind="prompts", name=original_name
+            )
             if definition is None:
                 raise GatewayError("prompt_not_found", "Prompt catalog changed")
         else:
-            candidates = [row for row in await catalog.rows(ids=allowed, metadata_only=True)
-                          if params.name.startswith((row.id + "__", (row.slug + "__")[:47]))]
+            candidates = [
+                row
+                for row in await catalog.rows(ids=allowed, metadata_only=True)
+                if params.name.startswith((row.id + "__", (row.slug + "__")[:47]))
+            ]
             matches = []
             for candidate in candidates:
                 scope = await catalog.index_scope(candidate, user.id if user else None)
@@ -1070,18 +1413,31 @@ class Gateway:
 
         await health.bind(row, user.id if user else None)
         validate_prompt_arguments(definition, params.arguments or {})
+
         async def authorize():
             fresh_user, fresh_token, current_allowed = await self.principal(request, target_id=row.id)
             fresh = await catalog.get(row.id, metadata_only=True)
-            if (identity != owner(fresh_user, fresh_token, request) or row.id not in current_allowed
-                    or fresh.mode == "disabled" or fresh.revision != row.revision):
+            if (
+                identity != owner(fresh_user, fresh_token, request)
+                or row.id not in current_allowed
+                or fresh.mode == "disabled"
+                or fresh.revision != row.revision
+            ):
                 raise GatewayError("permission_revoked", "Prompt access changed")
-            if expected_scope and await catalog.index_scope(fresh, fresh_user.id if fresh_user else None) != expected_scope:
+            if (
+                expected_scope
+                and await catalog.index_scope(fresh, fresh_user.id if fresh_user else None) != expected_scope
+            ):
                 raise GatewayError("credential_changed", "Prompt credentials changed")
+
         await authorize()
         result = await self.app.state.runtime.perform(
-            await catalog.spec(row, user.id if user else None), self.lease(request, user, token).id,
-            "get_prompt", original_name, params.arguments or {}, authorize=authorize,
+            await catalog.spec(row, user.id if user else None),
+            self.lease(request, user, token).id,
+            "get_prompt",
+            original_name,
+            params.arguments or {},
+            authorize=authorize,
         )
         await authorize()
         return types.GetPromptResult.model_validate(result)
@@ -1111,8 +1467,10 @@ class MCPAuthMiddleware:
                     raise HTTPException(403, "MCP session belongs to another principal")
                 bound["touched"] = time.monotonic()
         except (HTTPException, GatewayError) as exc:
-            response = JSONResponse({"error": {"code": -32001, "message": str(getattr(exc, "detail", exc))}},
-                                    status_code=getattr(exc, "status_code", 403))
+            response = JSONResponse(
+                {"error": {"code": -32001, "message": str(getattr(exc, "detail", exc))}},
+                status_code=getattr(exc, "status_code", 403),
+            )
             return await response(scope, receive, send)
 
         async def capture(message):
@@ -1126,28 +1484,40 @@ class MCPAuthMiddleware:
                         session_owner = ("anonymous", "session:" + sid.decode())
                         lease.user_id, lease.token_id = session_owner
                     self.gateway.sessions[sid.decode()] = {
-                        "owner": session_owner, "lease": lease.id, "explicit_lease": explicit,
-                        "touched": time.monotonic()}
+                        "owner": session_owner,
+                        "lease": lease.id,
+                        "explicit_lease": explicit,
+                        "touched": time.monotonic(),
+                    }
                 if request.method == "DELETE" and session and message["status"] < 300:
                     self.gateway.embedded.release(("session", session))
                     bound = self.gateway.sessions.pop(session, None)
                     if bound:
                         await self.root_app.state.runtime.release(bound["lease"])
             await send(message)
+
         await self.app(scope, receive, capture)
 
 
 def install_gateway(app):
     gateway = Gateway(app)
-    protocol = ResourceServer(NAME, version=VERSION, on_list_tools=gateway.list_tools,
-                      on_call_tool=gateway.call_tool, on_list_resources=gateway.list_resources,
-                      on_list_resource_templates=gateway.list_templates, on_read_resource=gateway.read_resource,
-                      on_list_prompts=gateway.list_prompts, on_get_prompt=gateway.get_prompt,
-                      on_subscriptions_listen=gateway.resource_notifications.listen)
+    protocol = ResourceServer(
+        NAME,
+        version=VERSION,
+        on_list_tools=gateway.list_tools,
+        on_call_tool=gateway.call_tool,
+        on_list_resources=gateway.list_resources,
+        on_list_resource_templates=gateway.list_templates,
+        on_read_resource=gateway.read_resource,
+        on_list_prompts=gateway.list_prompts,
+        on_get_prompt=gateway.get_prompt,
+        on_subscriptions_listen=gateway.resource_notifications.listen,
+    )
     protocol.middleware.append(gateway.resource_notifications.track_legacy)
     security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
-    endpoint = protocol.streamable_http_app(streamable_http_path="/mcp", session_idle_timeout=None,
-                                             transport_security=security)
+    endpoint = protocol.streamable_http_app(
+        streamable_http_path="/mcp", session_idle_timeout=None, transport_security=security
+    )
     app.router.routes.extend(endpoint.router.routes)
     app.include_router(router)
     app.add_middleware(MCPAuthMiddleware, root_app=app, gateway=gateway)

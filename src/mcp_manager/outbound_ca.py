@@ -1,10 +1,12 @@
 """One validated, atomically replaced CA bundle under the gateway home."""
+
 import asyncio
 import os
 import ssl
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 from fastapi import HTTPException
 
@@ -26,7 +28,7 @@ def managed_path(state):
     folder = state.config.home_dir / "credentials"
     target = folder / CA_FILENAME
     if folder.is_symlink() or target.is_symlink():
-        raise HTTPException(409, "CA 凭据目录或文件不能是符号链接")
+        raise HTTPException(409, "The CA credentials directory or file must not be a symbolic link")
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return target
 
@@ -42,7 +44,9 @@ def ca_metadata(value):
         info, available = None, False
     return {
         "filename": path.name,
-        "uploaded_at": datetime.fromtimestamp(info.st_mtime, UTC).isoformat() if available else None,
+        "uploaded_at": datetime.fromtimestamp(cast(os.stat_result, info).st_mtime, UTC).isoformat()
+        if available
+        else None,
         "available": available,
     }
 
@@ -50,7 +54,9 @@ def ca_metadata(value):
 def stage_bytes(folder, content):
     staged = None
     try:
-        with tempfile.NamedTemporaryFile(dir=folder, prefix=".proxy-ca-", suffix=".tmp", delete=False) as stream:
+        with tempfile.NamedTemporaryFile(
+            dir=folder, prefix=".proxy-ca-", suffix=".tmp", delete=False
+        ) as stream:
             staged = Path(stream.name)
             stream.write(content)
         return staged
@@ -62,22 +68,22 @@ def stage_bytes(folder, content):
 
 def stage_ca(state, pem):
     if not isinstance(pem, str):
-        raise HTTPException(422, "不是有效的 PEM CA 文件")
+        raise HTTPException(422, "Not a valid PEM CA file")
     try:
         content = pem.encode("utf-8")
     except UnicodeError:
-        raise HTTPException(422, "不是有效的 PEM CA 文件") from None
+        raise HTTPException(422, "Not a valid PEM CA file") from None
     if len(content) > MAX_CA_BYTES:
-        raise HTTPException(422, "CA 文件不能超过 1 MiB")
+        raise HTTPException(422, "The CA file must not exceed 1 MiB")
     if not content or "PRIVATE KEY" in pem:
-        raise HTTPException(422, "不是有效的 PEM CA 文件")
+        raise HTTPException(422, "Not a valid PEM CA file")
     target = managed_path(state)
     staged = stage_bytes(target.parent, content)
     try:
         ssl.create_default_context(cafile=str(staged))
     except (ssl.SSLError, OSError, ValueError):
         staged.unlink(missing_ok=True)
-        raise HTTPException(422, "不是有效的 PEM CA 文件") from None
+        raise HTTPException(422, "Not a valid PEM CA file") from None
     return staged
 
 
@@ -105,8 +111,11 @@ async def persist_ca(request, staged):
                 actor = await web_authorizer(request)(session)
                 row = await session.get(SystemSetting, "outbound_proxy")
                 previous = dict(outbound.DEFAULTS) if row is None else state.catalog.unseal(row.value)
-                value = dict(previous, custom_ca_path=str(target) if staged else None,
-                             version=previous["version"] + 1)
+                value = dict(
+                    previous,
+                    custom_ca_path=str(target) if staged else None,
+                    version=cast(int, previous["version"]) + 1,
+                )
                 if staged is None and value["ssl_verify"] == "custom_ca":
                     value["ssl_verify"] = "default"
                 sealed = state.catalog.seal(value)
@@ -125,8 +134,15 @@ async def persist_ca(request, staged):
                 restore_file(target, previous_bytes, previous_stat)
             raise
         invalidate_setting_cache(state.db, ["outbound_proxy"])
-        await state.logs.audit("settings.outbound_proxy.update", actor.id, {
-            "mode": value["mode"], "version": value["version"], "changed_fields": ["custom_ca"],
-            "reason_code": "ca_uploaded" if staged else "ca_removed",
-        }, target_type="settings")
+        await state.logs.audit(
+            "settings.outbound_proxy.update",
+            actor.id,
+            {
+                "mode": value["mode"],
+                "version": value["version"],
+                "changed_fields": ["custom_ca"],
+                "reason_code": "ca_uploaded" if staged else "ca_removed",
+            },
+            target_type="settings",
+        )
         return value

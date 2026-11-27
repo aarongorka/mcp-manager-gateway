@@ -1,4 +1,5 @@
 """Web-only observation and release of business leases; no downstream discovery."""
+
 import math
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -40,19 +41,32 @@ async def snapshots(request, actor):
     server_ids = {i["server_id"] for r in rows for i in r["instances"]}
     # Select display metadata only, never configs, password hashes or token secrets.
     async with state.db.session() as session:
-        users = dict((await session.execute(
-            select(User.id, User.username).where(User.id.in_(user_ids)))).all())
-        tokens = {row.id: row for row in (await session.execute(
-            select(ApiToken.id, ApiToken.user_id, ApiToken.name).where(ApiToken.id.in_(token_ids)))).all()}
-        servers = {row.id: row for row in (await session.execute(
-            select(McpServer.id, McpServer.name, McpServer.slug).where(McpServer.id.in_(server_ids)))).all()}
+        users = dict(
+            (await session.execute(select(User.id, User.username).where(User.id.in_(user_ids)))).all()
+        )
+        tokens = {
+            row.id: row
+            for row in (
+                await session.execute(
+                    select(ApiToken.id, ApiToken.user_id, ApiToken.name).where(ApiToken.id.in_(token_ids))
+                )
+            ).all()
+        }
+        servers = {
+            row.id: row
+            for row in (
+                await session.execute(
+                    select(McpServer.id, McpServer.name, McpServer.slug).where(McpServer.id.in_(server_ids))
+                )
+            ).all()
+        }
     fresh = await current_user(request)
     if fresh.id != actor.id or fresh.role != actor.role:
         raise HTTPException(403, "Connection visibility changed; refresh")
     for row in rows:
         anonymous = row["user_id"] == "anonymous"
         token = tokens.get(row["token_id"])
-        row["username"] = "匿名" if anonymous else users.get(row["user_id"], "已删除用户")
+        row["username"] = "Anonymous" if anonymous else users.get(row["user_id"], "Deleted user")
         row["token_name"] = None if anonymous or not token or token.user_id != row["user_id"] else token.name
         if anonymous:
             row["token_id"] = None
@@ -68,11 +82,15 @@ async def snapshots(request, actor):
 
 @router.get("")
 async def list_leases(
-    request: Request, user=USER,
-    q: Annotated[str, Query(max_length=200)] = "", user_id: str = "", mcp_id: str = "",
+    request: Request,
+    user=USER,
+    q: Annotated[str, Query(max_length=200)] = "",
+    user_id: str = "",
+    mcp_id: str = "",
     kind: Literal["", "agent", "bridge", "retention"] = "",
     status: Literal["", "active", "idle", "expiring", "expired"] = "",
-    touched_from: str | None = None, touched_to: str | None = None,
+    touched_from: str | None = None,
+    touched_to: str | None = None,
     sort: Literal["touched_desc", "created_desc", "ttl_asc", "in_flight_desc"] = "touched_desc",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 20,
@@ -87,33 +105,48 @@ async def list_leases(
         users[row["user_id"]] = {"user_id": row["user_id"], "username": row["username"]}
         for server_id in {i["server_id"] for i in row["instances"]}:
             instance = next(i for i in row["instances"] if i["server_id"] == server_id)
-            ref = refs.setdefault(server_id, {"mcp_id": server_id, "mcp_name": instance["name"], "ref_count": 0})
+            ref = refs.setdefault(
+                server_id, {"mcp_id": server_id, "mcp_name": instance["name"], "ref_count": 0}
+            )
             ref["ref_count"] += 1
     query = q.casefold().strip()
+
     def matches(row):
         touched = datetime.fromisoformat(row["touched_at"]).timestamp()
-        text = " ".join(str(row.get(k) or "") for k in
-                        ("id", "user_id", "username", "token_id", "token_name"))
-        text += " " + " ".join(str(i.get(k) or "") for i in row["instances"]
-                              for k in ("server_id", "name", "slug"))
+        text = " ".join(
+            str(row.get(k) or "") for k in ("id", "user_id", "username", "token_id", "token_name")
+        )
+        text += " " + " ".join(
+            str(i.get(k) or "") for i in row["instances"] for k in ("server_id", "name", "slug")
+        )
         return (
             (not user_id or user.role != "admin" or row["user_id"] == user_id)
             and (not mcp_id or any(i["server_id"] == mcp_id for i in row["instances"]))
-            and (not kind or row["kind"] == kind) and (not status or row["status"] == status)
-            and (start is None or touched >= start) and (end is None or touched <= end)
+            and (not kind or row["kind"] == kind)
+            and (not status or row["status"] == status)
+            and (start is None or touched >= start)
+            and (end is None or touched <= end)
             and (not query or query in text.casefold())
         )
+
     rows = [r for r in rows if matches(r)]
+
     def sort_key(row):
         if sort == "ttl_asc":
             return row["expires_in"] if row["expires_in"] is not None else math.inf
         if sort == "in_flight_desc":
             return -row["in_flight"]
-        return -datetime.fromisoformat(row["created_at" if sort == "created_desc" else "touched_at"]).timestamp()
+        return -datetime.fromisoformat(
+            row["created_at" if sort == "created_desc" else "touched_at"]
+        ).timestamp()
+
     rows.sort(key=lambda r: (sort_key(r), r["id"]))
     return {
-        "items": rows[(page - 1) * page_size:page * page_size], "total": len(rows),
-        "page": page, "page_size": page_size, "total_pages": max(1, math.ceil(len(rows) / page_size)),
+        "items": rows[(page - 1) * page_size : page * page_size],
+        "total": len(rows),
+        "page": page,
+        "page_size": page_size,
+        "total_pages": max(1, math.ceil(len(rows) / page_size)),
         "mcp_refs": sorted(refs.values(), key=lambda x: (x["mcp_name"], x["mcp_id"])),
         "user_refs": sorted(users.values(), key=lambda x: (x["username"], x["user_id"])),
         "visible_ids": visible_ids,
@@ -127,12 +160,17 @@ async def lease_detail(lease_id: str, request: Request, user=USER):
     if target is None:
         raise HTTPException(404, "Lease not found")
     generations = {i["generation"] for i in target["instances"]}
-    target["shared_leases"] = [{
-        "lease_id": row["id"], "username": row["username"], "kind": row["kind"],
-        "touched_at": row["touched_at"],
-        "generations": sorted(generations & {i["generation"] for i in row["instances"]}),
-    } for row in rows if row is not target
-        and generations & {i["generation"] for i in row["instances"]}]
+    target["shared_leases"] = [
+        {
+            "lease_id": row["id"],
+            "username": row["username"],
+            "kind": row["kind"],
+            "touched_at": row["touched_at"],
+            "generations": sorted(generations & {i["generation"] for i in row["instances"]}),
+        }
+        for row in rows
+        if row is not target and generations & {i["generation"] for i in row["instances"]}
+    ]
     return target
 
 
@@ -140,13 +178,17 @@ async def disconnect_one(lease_id, request):
     actor = await current_user(request)
     state = request.app.state
     target = state.runtime.leases.get(lease_id)
-    if target and (target.kind not in BUSINESS_KINDS or
-                   (actor.role != "admin" and target.user_id != actor.id)):
+    if target and (
+        target.kind not in BUSINESS_KINDS or (actor.role != "admin" and target.user_id != actor.id)
+    ):
         raise HTTPException(403, "Cannot disconnect this lease")
     # Missing ids are idempotent, but stale session bindings still require ownership.
     for bound in state.gateway.sessions.values():
-        if (lease_id in {bound.get("lease"), bound.get("explicit_lease")}
-                and actor.role != "admin" and bound["owner"][0] != actor.id):
+        if (
+            lease_id in {bound.get("lease"), bound.get("explicit_lease")}
+            and actor.role != "admin"
+            and bound["owner"][0] != actor.id
+        ):
             raise HTTPException(403, "Cannot disconnect this lease")
     result = await state.gateway.disconnect_lease(lease_id)
     try:

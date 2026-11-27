@@ -1,6 +1,8 @@
 """Validation for the browser translation integration."""
+
 import re
 from copy import deepcopy
+from typing import cast
 from urllib.parse import urlparse
 
 DEFAULT_TRANSLATION_CONFIG = {
@@ -21,8 +23,13 @@ DEFAULT_TRANSLATION_CONFIG = {
 }
 _ALLOWED_KEYS = set(DEFAULT_TRANSLATION_CONFIG)
 _BOOL_KEYS = {
-    "enabled", "sse_enabled", "url_control", "dynamic_content",
-    "whole_page", "translate_local", "queue_enabled",
+    "enabled",
+    "sse_enabled",
+    "url_control",
+    "dynamic_content",
+    "whole_page",
+    "translate_local",
+    "queue_enabled",
 }
 _SERVICES = {"client.edge", "translate.service", "giteeAI", "custom"}
 _LANGUAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,47}$")
@@ -61,7 +68,7 @@ def normalize_translation_config(value):
         if not isinstance(result[key], bool):
             raise ValueError(f"translation_config.{key} must be a boolean")  # noqa: TRY004
     for key in ("local_language", "target_language"):
-        if not isinstance(result[key], str) or not _LANGUAGE.fullmatch(result[key]):
+        if not isinstance(result[key], str) or not _LANGUAGE.fullmatch(cast(str, result[key])):
             raise ValueError(f"translation_config.{key} is invalid")
     if result["service"] not in _SERVICES:
         raise ValueError("translation_config.service is invalid")

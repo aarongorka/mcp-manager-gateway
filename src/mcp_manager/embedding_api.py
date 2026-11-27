@@ -1,4 +1,5 @@
 """Administrator API for sealed semantic-discovery embedding settings."""
+
 import math
 from urllib.parse import urlsplit
 
@@ -40,9 +41,14 @@ def _validate(value: dict) -> dict:
     if base_url:
         try:
             parsed = urlsplit(base_url)
-            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                    or parsed.username is not None or parsed.password is not None
-                    or parsed.query or parsed.fragment):
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.query
+                or parsed.fragment
+            ):
                 raise ValueError
             _ = parsed.port
         except (ValueError, TypeError):
@@ -94,8 +100,8 @@ async def update_embedding_settings(data: dict, request: Request, user=ADMIN):
     async with request.app.state.db.locked() as session:
         await web_authorizer(request)(session)
         row = await session.get(SystemSetting, SETTING_KEY)
-        previous = dict(DEFAULTS) if row is None else (
-            dict(DEFAULTS) | request.app.state.catalog.unseal(row.value)
+        previous = (
+            dict(DEFAULTS) if row is None else (dict(DEFAULTS) | request.app.state.catalog.unseal(row.value))
         )
         candidate = dict(previous)
         for key, value in data.items():
@@ -108,8 +114,9 @@ async def update_embedding_settings(data: dict, request: Request, user=ADMIN):
             session.add(SystemSetting(key=SETTING_KEY, value=sealed))
         else:
             row.value = sealed
-    if ((previous.get("base_url"), previous.get("model")) != (candidate["base_url"], candidate["model"])
-            or (candidate["enabled"] and not previous.get("enabled"))):
+    if (previous.get("base_url"), previous.get("model")) != (candidate["base_url"], candidate["model"]) or (
+        candidate["enabled"] and not previous.get("enabled")
+    ):
         from .retention import cache_changed
 
         await cache_changed(request.app.state)

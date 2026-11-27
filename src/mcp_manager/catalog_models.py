@@ -1,4 +1,5 @@
 """Derived catalog projections and authoritative proposal evidence references."""
+
 from datetime import datetime
 
 from sqlalchemy import (
@@ -141,10 +142,13 @@ class ProposalTestEntry(Base):
 
 class CatalogManifest(DerivedBase):
     """Only current and two short-lived historical manifests retain object roots."""
+
     __tablename__ = "catalog_manifests"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     scope_key: Mapped[str] = mapped_column(String(64), index=True)
-    artifact_id: Mapped[str | None] = mapped_column(ForeignKey("artifact_objects.id"), nullable=True, index=True)
+    artifact_id: Mapped[str | None] = mapped_column(
+        ForeignKey("artifact_objects.id"), nullable=True, index=True
+    )
     artifact_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     current: Mapped[bool] = mapped_column(default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
@@ -155,5 +159,6 @@ class CatalogObjectRef(DerivedBase):
     __tablename__ = "catalog_object_refs"
     __table_args__ = (Index("ix_catalog_object_ref_object", "artifact_id", "manifest_id"),)
     manifest_id: Mapped[str] = mapped_column(
-        ForeignKey("catalog_manifests.id", ondelete="CASCADE"), primary_key=True)
+        ForeignKey("catalog_manifests.id", ondelete="CASCADE"), primary_key=True
+    )
     artifact_id: Mapped[str] = mapped_column(ForeignKey("artifact_objects.id"), primary_key=True)

@@ -1,7 +1,10 @@
 """Progressive MCP discovery: service summaries, full tool contracts, exact execution."""
+
 import asyncio
 import copy
 import json
+from collections.abc import Set as AbstractSet
+from typing import Any, cast
 
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
 from mcp import types
@@ -13,49 +16,116 @@ from .schema_validation import LOCAL_SCHEMA_REGISTRY
 from .tool_index import document, fingerprint, normalize, query_text, rank, schema_text
 
 PAGING = {
-    "limit": {"type": "integer", "minimum": 1, "maximum": 100,
-              "description": "1-100 (default 20)"},
-    "cursor": {"type": "string", "maxLength": 2048,
-               "description": "next_cursor from previous page; keep query/limit unchanged"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "1-100 (default 20)"},
+    "cursor": {
+        "type": "string",
+        "maxLength": 2048,
+        "description": "next_cursor from previous page; keep query/limit unchanged",
+    },
 }
 DISCOVERY = [
-    {"name": "gateway_search_mcps",
-     "description": "Search authorized service summaries, not tool schemas; then gateway_search_tools. Paginated; does not start services.",
-     "inputSchema": {"type": "object", "properties": {
-         "query": {"type": "string", "maxLength": 2000, "default": "",
-                   "description": "Service name/slug/purpose; empty or '*'=browse"},
-         **PAGING, "limit": {**PAGING["limit"], "maximum": 200, "default": 50,
-                             "description": "1-200 (default 50)"}},
-         "additionalProperties": False, "examples": [{"query": "files"}]},
-     "annotations": {"readOnlyHint": True, "destructiveHint": False,
-                     "idempotentHint": True, "openWorldHint": False}},
-    {"name": "gateway_search_tools",
-     "description": "Search tools; return full inputSchema unless names_only. Use exact gateway_name with gateway_call. Paginated; does not start services.",
-     "inputSchema": {"type": "object", "properties": {
-         "mcp": {"type": "string", "maxLength": 2000, "default": "",
-                 "description": "Service id/slug/name/purpose; prefer returned id; empty or '*'=all"},
-         "tool": {"type": "string", "maxLength": 2000, "default": "",
-                  "description": "Name/gateway_name/purpose/parameter keyword; empty or '*'=browse; cannot combine with tools"},
-         "tools": {"type": "array",
-                   "items": {"type": "string", "minLength": 1, "maxLength": 128},
-                   "minItems": 1, "maxItems": 50, "uniqueItems": True,
-                   "description": "Exact original names/gateway_names; cannot combine with tool"},
-         "names_only": {"type": "boolean", "default": False,
-                        "description": "Summaries only; fetch full inputSchema before gateway_call"},
-         **PAGING}, "not": {"required": ["tool", "tools"]}, "additionalProperties": False,
-         "examples": [{"mcp": "<service-id>", "tool": "<tool-name>"}]},
-     "annotations": {"readOnlyHint": True, "destructiveHint": False,
-                     "idempotentHint": True, "openWorldHint": False}},
-    {"name": "gateway_call",
-     "description": "Call one discovered tool. Copy exact gateway_name and match arguments to its gateway_search_tools inputSchema; never guess names.",
-     "inputSchema": {"type": "object", "properties": {
-         "name": {"type": "string", "minLength": 1, "maxLength": 128,
-                  "description": "Exact gateway_name from gateway_search_tools"},
-         "arguments": {"type": "object", "description": "Parameters matching the discovered tool's inputSchema"}},
-         "required": ["name", "arguments"], "additionalProperties": False,
-         "examples": [{"name": "<gateway_name>", "arguments": {}}]},
-     "annotations": {"readOnlyHint": False, "destructiveHint": True,
-                     "idempotentHint": False, "openWorldHint": True}},
+    {
+        "name": "gateway_search_mcps",
+        "description": "Search authorized service summaries, not tool schemas; then gateway_search_tools. Paginated; does not start services.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": "",
+                    "description": "Service name/slug/purpose; empty or '*'=browse",
+                },
+                **PAGING,
+                "limit": {
+                    **PAGING["limit"],
+                    "maximum": 200,
+                    "default": 50,
+                    "description": "1-200 (default 50)",
+                },
+            },
+            "additionalProperties": False,
+            "examples": [{"query": "files"}],
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "gateway_search_tools",
+        "description": "Search tools; return full inputSchema unless names_only. Use exact gateway_name with gateway_call. Paginated; does not start services.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mcp": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": "",
+                    "description": "Service id/slug/name/purpose; prefer returned id; empty or '*'=all",
+                },
+                "tool": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": "",
+                    "description": "Name/gateway_name/purpose/parameter keyword; empty or '*'=browse; cannot combine with tools",
+                },
+                "tools": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "uniqueItems": True,
+                    "description": "Exact original names/gateway_names; cannot combine with tool",
+                },
+                "names_only": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Summaries only; fetch full inputSchema before gateway_call",
+                },
+                **PAGING,
+            },
+            "not": {"required": ["tool", "tools"]},
+            "additionalProperties": False,
+            "examples": [{"mcp": "<service-id>", "tool": "<tool-name>"}],
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "gateway_call",
+        "description": "Call one discovered tool. Copy exact gateway_name and match arguments to its gateway_search_tools inputSchema; never guess names.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Exact gateway_name from gateway_search_tools",
+                },
+                "arguments": {
+                    "type": "object",
+                    "description": "Parameters matching the discovered tool's inputSchema",
+                },
+            },
+            "required": ["name", "arguments"],
+            "additionalProperties": False,
+            "examples": [{"name": "<gateway_name>", "arguments": {}}],
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+    },
 ]
 SCHEMAS = {item["name"]: item["inputSchema"] for item in DISCOVERY}
 
@@ -68,9 +138,14 @@ class DiscoveryError(GatewayError):
 
 def validation_error(exc, *, name=None, code="invalid_arguments"):
     path = "/" + "/".join(str(p).replace("~", "~0").replace("/", "~1") for p in exc.absolute_path)
-    return DiscoveryError(code, exc.message, path=path if path != "/" else "",
-                          expected=exc.validator_value, tool=name,
-                          recovery="Read gateway_search_tools inputSchema for this exact tool, correct arguments, then retry.")
+    return DiscoveryError(
+        code,
+        exc.message,
+        path=path if path != "/" else "",
+        expected=exc.validator_value,
+        tool=name,
+        recovery="Read gateway_search_tools inputSchema for this exact tool, correct arguments, then retry.",
+    )
 
 
 def validate_meta(name, args):
@@ -78,7 +153,7 @@ def validate_meta(name, args):
     if name == "gateway_call" and isinstance(args, dict) and "arguments" not in args:
         candidate = {**args, "arguments": {}}  # existing clients may omit an empty argument object
     try:
-        Draft202012Validator(SCHEMAS[name]).validate(candidate)
+        Draft202012Validator(cast(Any, SCHEMAS[name])).validate(candidate)
     except ValidationError as exc:
         raise validation_error(exc, name=name, code="invalid_request") from None
     return candidate
@@ -90,8 +165,11 @@ def resource_search_document(item):
 
 
 def result_json(value, *, error=False):
-    return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(value, ensure_ascii=False))],
-                                structuredContent=value, isError=error)
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps(value, ensure_ascii=False))],
+        structured_content=value,
+        is_error=error,
+    )
 
 
 def service_description(configured, tools):
@@ -118,9 +196,20 @@ def schema_needs_template(value, *, nested=False):
         return nested
     if not isinstance(value, dict):
         return False
-    if any(key in value for key in (
-            "anyOf", "oneOf", "allOf", "$ref", "if", "then", "else",
-            "dependentSchemas", "dependentRequired")):
+    if any(
+        key in value
+        for key in (
+            "anyOf",
+            "oneOf",
+            "allOf",
+            "$ref",
+            "if",
+            "then",
+            "else",
+            "dependentSchemas",
+            "dependentRequired",
+        )
+    ):
         return True
     if value.get("type") == "array" or (nested and value.get("type") == "object"):
         return True
@@ -147,7 +236,7 @@ def resolve_local_ref(root, ref):
     return value if isinstance(value, dict) else None
 
 
-def merge_schema(base, branch, *, discard=frozenset()):
+def merge_schema(base, branch, *, discard: AbstractSet[str] = frozenset()):
     merged = {key: copy.deepcopy(value) for key, value in base.items() if key not in discard}
     if branch is False:
         return None
@@ -230,8 +319,11 @@ def template_value(schema, root, *, depth=0, refs=frozenset()):
     kind = schema.get("type")
     if kind == "object" or isinstance(schema.get("properties"), dict):
         properties = schema.get("properties", {})
-        return {name: template_value(properties.get(name, {}), root, depth=depth + 1, refs=refs)
-                for name in schema.get("required", []) if name in properties}
+        return {
+            name: template_value(properties.get(name, {}), root, depth=depth + 1, refs=refs)
+            for name in schema.get("required", [])
+            if name in properties
+        }
     if kind == "array":
         return [template_value(schema.get("items", {}), root, depth=depth + 1, refs=refs)]
     return "<" + str(kind or "value") + ">"
@@ -239,8 +331,13 @@ def template_value(schema, root, *, depth=0, refs=frozenset()):
 
 def tool_contract(row, original, exposed):
     result = copy.deepcopy(exposed)
-    result.update(gateway_name=exposed["name"], original_name=original["name"],
-                  mcp_id=row.id, mcp_name=row.name, mcp_slug=row.slug)
+    result.update(
+        gateway_name=exposed["name"],
+        original_name=original["name"],
+        mcp_id=row.id,
+        mcp_name=row.name,
+        mcp_slug=row.slug,
+    )
     schema = original.get("inputSchema", {})
     examples = []
     try:
@@ -277,8 +374,8 @@ class Discovery:
     def __init__(self, gateway):
         self.gateway = gateway
         from .directory_snapshot import DirectorySnapshots
-        self.snapshots = DirectorySnapshots()
 
+        self.snapshots = DirectorySnapshots()
 
     async def summary_snapshot(self, request):
         from collections import defaultdict
@@ -296,21 +393,30 @@ class Discovery:
             async with self.snapshots.build(allowed_hash, version):
                 cached = self.snapshots.get(allowed_hash, user_id or "anonymous", version)
                 if cached is None:
-                    rows = [row for row in await catalog.rows(ids=allowed, metadata_only=True) if row.mode != "disabled"]
+                    rows = [
+                        row
+                        for row in await catalog.rows(ids=allowed, metadata_only=True)
+                        if row.mode != "disabled"
+                    ]
                     scopes = await catalog.index_scopes(rows, user_id)
                     indexed = await catalog.index.get_summaries(scopes.values(), preview=True)
                     if len(indexed) == len(rows):
                         from .storage_async import run_blocking
+
                         prepared = await run_blocking(self.snapshots.prepare, rows, scopes, indexed)
                         if await catalog.directory_version() != version:
-                            raise GatewayError("permission_revoked", "MCP permission or catalog changed during search")
+                            raise GatewayError(
+                                "permission_revoked", "MCP permission or catalog changed during search"
+                            )
                         self.snapshots.put(allowed_hash, user_id or "anonymous", version, prepared)
                 else:
                     rows, scopes, indexed = cached
         else:
             rows, scopes, indexed = cached
         if len(indexed) != len(rows):
-            expected = await self.gateway.search_scope(request, user, token, rows, scopes=scopes, indexed=indexed)
+            expected = await self.gateway.search_scope(
+                request, user, token, rows, scopes=scopes, indexed=indexed
+            )
         # One projection per scope. Current indexed providers never touch the
         # compatibility CAS store or repeat runtime scans in the provider loop.
         all_runtime, personal_runtime = defaultdict(list), defaultdict(list)
@@ -320,17 +426,29 @@ class Discovery:
             personal_runtime[item["server_id"]].append(item)
         legacy_rows = [row for row in rows if row.id not in indexed]
         legacy = await asyncio.to_thread(
-            lambda: {row.id: catalog.cached_view(row, user_id) for row in legacy_rows})
+            lambda: {row.id: catalog.cached_view(row, user_id) for row in legacy_rows}
+        )
         services = []
         for row in rows:
             metadata = indexed.get(row.id)
-            cache = ({**FAILURE_DEFAULTS, "cache_error": None, "cache_error_code": None,
-                      "cache_status": "empty", "cache_stale": False, **metadata}
-                     if metadata is not None else legacy[row.id])
+            cache: dict[str, Any] = (
+                {
+                    **FAILURE_DEFAULTS,
+                    "cache_error": None,
+                    "cache_error_code": None,
+                    "cache_status": "empty",
+                    "cache_stale": False,
+                    **metadata,
+                }
+                if metadata is not None
+                else legacy[row.id]
+            )
             if metadata is not None:
                 names = list(metadata.get("tools_preview", []))
                 description = row.description or metadata.get("generated_description", "")
-                description_source = "configured" if row.description.strip() else "generated" if description else "missing"
+                description_source = (
+                    "configured" if row.description.strip() else "generated" if description else "missing"
+                )
                 count, status = metadata["tool_count"], metadata["cache_status"]
             else:
                 preview = cache["tools"][:50]
@@ -338,20 +456,46 @@ class Discovery:
                 description, description_source = service_description(row.description, preview)
                 count, status = len(cache["tools"]), cache["cache_status"]
             active = (personal_runtime if row.isolation == "user" else all_runtime).get(row.id, [])
-            runtime_status = ("failed" if cache["runtime_status"] == "failed" else
-                              "running" if any(item["in_flight"] > 0 for item in active) else
-                              "ready" if any(item["phase"] == "ready" for item in active) else "stopped")
-            reason = cache.get("cache_error") or cache.get("last_refresh_error") or cache.get("last_startup_error")
+            runtime_status = (
+                "failed"
+                if cache["runtime_status"] == "failed"
+                else "running"
+                if any(item["in_flight"] > 0 for item in active)
+                else "ready"
+                if any(item["phase"] == "ready" for item in active)
+                else "stopped"
+            )
+            reason = (
+                cache.get("cache_error") or cache.get("last_refresh_error") or cache.get("last_startup_error")
+            )
             item = {
-                "id": row.id, "mcp": row.id, "name": row.name, "slug": row.slug,
-                "description": description, "description_source": description_source,
-                "tags": list(row.tags), "tool_count": count, "tools_list": names,
-                "catalog_status": status, "status": runtime_status,
-                "startup_failure_count": cache["startup_failure_count"], "failure_reason": reason,
-                **{key: cache.get(key) for key in (
-                    "cache_error", "cache_error_code", "cache_stale", "last_refresh_error",
-                    "last_refresh_error_code", "last_refresh_failure_at", "last_startup_error",
-                    "last_startup_error_code", "last_startup_failure_at")},
+                "id": row.id,
+                "mcp": row.id,
+                "name": row.name,
+                "slug": row.slug,
+                "description": description,
+                "description_source": description_source,
+                "tags": list(row.tags),
+                "tool_count": count,
+                "tools_list": names,
+                "catalog_status": status,
+                "status": runtime_status,
+                "startup_failure_count": cache["startup_failure_count"],
+                "failure_reason": reason,
+                **{
+                    key: cache.get(key)
+                    for key in (
+                        "cache_error",
+                        "cache_error_code",
+                        "cache_stale",
+                        "last_refresh_error",
+                        "last_refresh_error_code",
+                        "last_refresh_failure_at",
+                        "last_startup_error",
+                        "last_startup_error_code",
+                        "last_startup_failure_at",
+                    )
+                },
                 "failure_scope": "user" if row.isolation == "user" else "global",
                 "recovery": "Ask an administrator to repair or refresh this MCP service." if reason else None,
                 "revision": row.revision,
@@ -370,20 +514,33 @@ class Discovery:
         state, catalog = self.gateway.app.state, self.gateway.app.state.catalog
         config = await load_embedding_config(state)
         config_version = fingerprint(config)
+
         async def authorize():
             await self.gateway.revalidate_search_scope(request, expected)
             if fingerprint(await load_embedding_config(state)) != config_version:
                 raise DiscoveryError("catalog_changed", "Retrieval settings changed during search")
+
         embedding_scope = fingerprint([user.id if user else "anonymous", token.id if token else ""])
-        docs = [document(item["id"], [item["id"], item["slug"], item["name"]], [
-            (item["name"] + " " + item["slug"], 5), (" ".join(item["tags"]), 3),
-            (" ".join(item["tools_list"]), 2), (item["description"], 1),
-        ]) for item in services]
+        docs = [
+            document(
+                item["id"],
+                [item["id"], item["slug"], item["name"]],
+                [
+                    (item["name"] + " " + item["slug"], 5),
+                    (" ".join(item["tags"]), 3),
+                    (" ".join(item["tools_list"]), 2),
+                    (item["description"], 1),
+                ],
+            )
+            for item in services
+        ]
         mcp_query = query_text(arguments.get("query" if name == "gateway_search_mcps" else "mcp", ""))
+
         async def lexical_scores(documents, query):
             from .directory_snapshot import retained_bytes
             from .storage_async import run_blocking
             from .tool_index import lexical
+
             key = fingerprint([expected, embedding_scope, normalize(query)])
             version = expected[-1]
             scores = self.snapshots.get_scores(key, version)
@@ -395,35 +552,58 @@ class Discovery:
                         size = await run_blocking(retained_bytes, scores)
                         self.snapshots.put_scores(key, version, (scores, size + len(key) + 128))
             return scores
+
         matched, service_search = await rank(
-            docs, mcp_query, state.embeddings, config, embedding_scope + ":mcps",
-            authorize=authorize, lexical_cache=lexical_scores
+            docs,
+            mcp_query,
+            state.embeddings,
+            config,
+            embedding_scope + ":mcps",
+            authorize=authorize,
+            lexical_cache=lexical_scores,
         )
         by_id = {item["id"]: item for item in services}
         selected = [by_id[doc["id"]] | {"match": match} for doc, match in matched]
         await authorize()
-        query = {key: arguments.get(key) for key in ("query", "mcp", "tool", "tools", "limit", "names_only") if key in arguments}
+        query = {
+            key: arguments.get(key)
+            for key in ("query", "mcp", "tool", "tools", "limit", "names_only")
+            if key in arguments
+        }
         version = fingerprint([expected, name, query, config_version])
         if name == "gateway_search_mcps":
             offset = decode_cursor(arguments.get("cursor"), version, state.config.jwt_secret)
+
             def envelope(page):
-                return result_json(page | {
-                    "search": {"services": service_search},
-                    "next_step": "Call gateway_search_tools with a returned mcp id.",
-                })
+                return result_json(
+                    page
+                    | {
+                        "search": {"services": service_search},
+                        "next_step": "Call gateway_search_tools with a returned mcp id.",
+                    }
+                )
+
             builder = await asyncio.to_thread(
-                McpPageBuilder, total=len(selected), offset=offset, limit=arguments.get("limit", 50),
-                version=version, signing_key=state.config.jwt_secret, envelope=envelope,
+                McpPageBuilder,
+                total=len(selected),
+                offset=offset,
+                limit=arguments.get("limit", 50),
+                version=version,
+                signing_key=state.config.jwt_secret,
+                envelope=envelope,
             )
-            for item in selected[offset:offset + builder.limit]:
+            for item in selected[offset : offset + builder.limit]:
                 if not await asyncio.to_thread(builder.add, item):
                     break
             await authorize()
             return builder.finish()
         row_by_id = {row.id: row for row in rows}
         selected_rows = [row_by_id[item["id"]] for item in selected]
-        legacy = [row for row in selected_rows if row.id not in indexed
-                  and catalog.cached_view(row, user.id if user else None)["tools"]]
+        legacy = [
+            row
+            for row in selected_rows
+            if row.id not in indexed and catalog.cached_view(row, user.id if user else None)["tools"]
+        ]
         if not legacy:
             return await self.indexed_tool_search(
                 selected_rows,
@@ -442,16 +622,24 @@ class Discovery:
         # Provider metadata is charged and disclosed only for contracts in this page.
         providers = {entry["provider"]["id"]: entry["provider"] for entry in page["items"]}
         response = {
-            "instructions": ("Query the exact tool name without names_only to obtain its complete inputSchema before gateway_call."
-                             if names_only else "Use gateway_call with gateway_name and arguments matching inputSchema."),
+            "instructions": (
+                "Query the exact tool name without names_only to obtain its complete inputSchema before gateway_call."
+                if names_only
+                else "Use gateway_call with gateway_name and arguments matching inputSchema."
+            ),
             "mcps": sorted(providers.values(), key=lambda value: (value["slug"], value["id"])),
             "tools": [entry["tool"] for entry in page["items"]],
-            "truncated": bool(page["next_cursor"]), "returned": page["returned"], "total": page["total"],
+            "truncated": bool(page["next_cursor"]),
+            "returned": page["returned"],
+            "total": page["total"],
         }
         if names_only:
             response["names_only"] = True
         if page["next_cursor"]:
-            response.update(next_cursor=page["next_cursor"], hint="Use a narrower tool/tools query or continue with next_cursor.")
+            response.update(
+                next_cursor=page["next_cursor"],
+                hint="Use a narrower tool/tools query or continue with next_cursor.",
+            )
         if missing:
             response["missing_tools"] = missing
         if search:
@@ -460,8 +648,11 @@ class Discovery:
 
     @staticmethod
     def name_summary(name, gateway_name, summary):
-        return {"name": name, "gateway_name": gateway_name,
-                **{key: summary[key] for key in ("title", "description") if key in summary}}
+        return {
+            "name": name,
+            "gateway_name": gateway_name,
+            **{key: summary[key] for key in ("title", "description") if key in summary},
+        }
 
     def page_entry(self, row, tool):
         return {"tool": tool, "provider": {"id": row.id, "name": row.name, "slug": row.slug}}
@@ -477,13 +668,17 @@ class Discovery:
         authorize,
     ):
         catalog, state = self.gateway.app.state.catalog, self.gateway.app.state
-        generations = [summaries[row.id]["generation"] for row in selected if summaries.get(row.id, {}).get("generation")]
+        generations = [
+            summaries[row.id]["generation"] for row in selected if summaries.get(row.id, {}).get("generation")
+        ]
         offset = decode_cursor(arguments.get("cursor"), version, state.config.jwt_secret)
         requested = arguments.get("tools")
         query = query_text(arguments.get("tool", ""))
         exact_names = requested
         if query:
-            exact_total, _entries = await catalog.index.query_tool_entries(generations, exact_names=[query], limit=0)
+            exact_total, _entries = await catalog.index.query_tool_entries(
+                generations, exact_names=[query], limit=0
+            )
             if exact_total:
                 exact_names, query = [query], ""
         search_status = {"mode": "keyword", "semantic_status": "not_needed"}
@@ -528,7 +723,7 @@ class Discovery:
                         entry.original_name,
                     )
                 )
-            entries = candidates[offset:offset + arguments.get("limit", 20)]
+            entries = candidates[offset : offset + arguments.get("limit", 20)]
         else:
             total, entries = await catalog.index.query_tool_entries(
                 generations,
@@ -542,12 +737,18 @@ class Discovery:
         missing = []
         if requested:
             for value in requested:
-                found, _entries = await catalog.index.query_tool_entries(generations, exact_names=[value], limit=0)
+                found, _entries = await catalog.index.query_tool_entries(
+                    generations, exact_names=[value], limit=0
+                )
                 if not found:
                     missing.append(value)
         builder = await asyncio.to_thread(
-            McpPageBuilder, total=total, offset=offset, limit=arguments.get("limit", 20),
-            version=version, signing_key=state.config.jwt_secret,
+            McpPageBuilder,
+            total=total,
+            offset=offset,
+            limit=arguments.get("limit", 20),
+            version=version,
+            signing_key=state.config.jwt_secret,
             envelope=lambda page: self.tool_envelope(
                 page,
                 missing=missing,
@@ -561,18 +762,23 @@ class Discovery:
             if arguments.get("names_only"):
                 contract = self.name_summary(entry.original_name, entry.gateway_name, entry.summary)
             else:
-                original = await catalog.index.get_definition(scopes[row.id], kind="tools", name=entry.original_name)
+                original = await catalog.index.get_definition(
+                    scopes[row.id], kind="tools", name=entry.original_name
+                )
                 if original is None:
                     raise DiscoveryError("catalog_changed", "Catalog changed while reading a page")
-                full = await asyncio.to_thread(tool_contract, row, original, dict(original, name=entry.gateway_name))
+                full = await asyncio.to_thread(
+                    tool_contract, row, original, dict(original, name=entry.gateway_name)
+                )
                 contract = await asyncio.to_thread(compact_tool, full)
             if not await asyncio.to_thread(builder.add, self.page_entry(row, contract)):
                 break
         await authorize()
         return builder.finish()
 
-    async def compatibility_tool_search(self, selected, scopes, indexed, arguments, version,
-                                        embedding_scope, config, authorize):
+    async def compatibility_tool_search(
+        self, selected, scopes, indexed, arguments, version, embedding_scope, config, authorize
+    ):
         """Bounded pre-cutover adapter; never build contracts except for the returned page."""
         from .catalog import alias
 
@@ -583,19 +789,27 @@ class Discovery:
                 generations = [indexed[row.id]["generation"]] if indexed[row.id].get("generation") else []
                 total, entries = await catalog.index.query_tool_entries(generations, limit=1001)
                 if total > 1000:
-                    raise DiscoveryError("catalog_migration_required", "Mixed legacy catalogs need explicit upgrade before large searches")
+                    raise DiscoveryError(
+                        "catalog_migration_required",
+                        "Mixed legacy catalogs need explicit upgrade before large searches",
+                    )
                 for entry in entries:
                     records[entry.gateway_name] = (row, entry)
             else:
-                for tool in catalog.cached_view(row, scopes[row.id].owner if row.isolation == "user" else None)["tools"]:
+                for tool in catalog.cached_view(
+                    row, scopes[row.id].owner if row.isolation == "user" else None
+                )["tools"]:
                     records[alias(row.slug, tool["name"])] = (row, tool)
             if len(records) > 1000:
-                raise DiscoveryError("catalog_migration_required", "Legacy catalogs need explicit upgrade before large searches")
+                raise DiscoveryError(
+                    "catalog_migration_required",
+                    "Legacy catalogs need explicit upgrade before large searches",
+                )
         requested = arguments.get("tools")
         missing = []
         if requested:
             found, candidates = set(), []
-            for gateway_name, (row, value) in records.items():
+            for gateway_name, (_row, value) in records.items():
                 original_name = value["name"] if isinstance(value, dict) else value.original_name
                 aliases = {normalize(gateway_name), normalize(original_name)}
                 matches = {normalize(name) for name in requested} & aliases
@@ -613,37 +827,60 @@ class Discovery:
                 else:
                     tool = value.summary
                     descriptive_schema, original_name = value.search_text, value.original_name
-                docs.append(document(gateway_name, [gateway_name, original_name], [
-                    (gateway_name + " " + original_name + " " + (tool.get("title") or ""), 5),
-                    (tool.get("description") or "", 2), (descriptive_schema, 3),
-                    (row.name + " " + row.slug, .5),
-                ]))
+                docs.append(
+                    document(
+                        gateway_name,
+                        [gateway_name, original_name],
+                        [
+                            (gateway_name + " " + original_name + " " + (tool.get("title") or ""), 5),
+                            (tool.get("description") or "", 2),
+                            (descriptive_schema, 3),
+                            (row.name + " " + row.slug, 0.5),
+                        ],
+                    )
+                )
             matched, _status = await rank(
-                docs, query_text(arguments.get("tool", "")), state.embeddings, config,
-                embedding_scope + ":tools", authorize=authorize
+                docs,
+                query_text(arguments.get("tool", "")),
+                state.embeddings,
+                config,
+                embedding_scope + ":tools",
+                authorize=authorize,
             )
             candidates = [{"gateway_name": doc["id"]} for doc, _match in matched]
         if requested or not query_text(arguments.get("tool", "")):
             candidates.sort(key=lambda value: (records[value["gateway_name"]][0].slug, value["gateway_name"]))
         offset = decode_cursor(arguments.get("cursor"), version, state.config.jwt_secret)
         builder = await asyncio.to_thread(
-            McpPageBuilder, total=len(candidates), offset=offset, limit=arguments.get("limit", 20),
-            version=version, signing_key=state.config.jwt_secret,
-            envelope=lambda page: self.tool_envelope(page, missing=missing, names_only=arguments.get("names_only", False)),
+            McpPageBuilder,
+            total=len(candidates),
+            offset=offset,
+            limit=arguments.get("limit", 20),
+            version=version,
+            signing_key=state.config.jwt_secret,
+            envelope=lambda page: self.tool_envelope(
+                page, missing=missing, names_only=arguments.get("names_only", False)
+            ),
         )
-        for item in candidates[offset:offset + builder.limit]:
+        for item in candidates[offset : offset + builder.limit]:
             row, value = records[item["gateway_name"]]
             if arguments.get("names_only"):
                 original_name = value["name"] if isinstance(value, dict) else value.original_name
                 summary = value if isinstance(value, dict) else value.summary
                 contract = self.name_summary(original_name, item["gateway_name"], summary)
             else:
-                original = value if isinstance(value, dict) else await catalog.index.get_definition(
-                    scopes[row.id], kind="tools", name=value.original_name
+                original = (
+                    value
+                    if isinstance(value, dict)
+                    else await catalog.index.get_definition(
+                        scopes[row.id], kind="tools", name=value.original_name
+                    )
                 )
                 if original is None:
                     raise DiscoveryError("catalog_changed", "Catalog changed while reading a page")
-                full = await asyncio.to_thread(tool_contract, row, original, dict(original, name=item["gateway_name"]))
+                full = await asyncio.to_thread(
+                    tool_contract, row, original, dict(original, name=item["gateway_name"])
+                )
                 contract = await asyncio.to_thread(compact_tool, full)
             if not await asyncio.to_thread(builder.add, self.page_entry(row, contract)):
                 break

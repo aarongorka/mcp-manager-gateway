@@ -1,13 +1,16 @@
 """Platform-independent outbound policy and per-request client leases."""
+
 from __future__ import annotations
 
 import asyncio
 import ipaddress
 import re
 import ssl
+from collections.abc import Callable
 from contextvars import ContextVar
 from copy import deepcopy
 from pathlib import Path
+from typing import Any, cast
 from urllib.parse import quote, urlsplit
 from urllib.request import getproxies_environment
 
@@ -17,21 +20,37 @@ import httpx
 from .database import get_setting
 from .outbound_rules import matches
 from .outbound_rules import parse_rule as _entry
+from .tls import system_ssl_context
 
 DEFAULTS = {
-    "enabled": False, "mode": "disabled", "scheme": "http", "host": "", "port": 8080,
-    "auth_type": "none", "username": None, "password": None,
-    "list_mode": "blacklist", "list_entries": [], "ssl_verify": "default",
-    "custom_ca_path": None, "validation_url": "https://example.com/", "version": 0,
+    "enabled": False,
+    "mode": "disabled",
+    "scheme": "http",
+    "host": "",
+    "port": 8080,
+    "auth_type": "none",
+    "username": None,
+    "password": None,
+    "list_mode": "blacklist",
+    "list_entries": [],
+    "ssl_verify": "default",
+    "custom_ca_path": None,
+    "validation_url": "https://example.com/",
+    "version": 0,
 }
 REDACTED = "[REDACTED]"
-_current_loader = ContextVar("outbound_config_loader", default=None)
+_current_loader: ContextVar[Callable[[], Any] | None] = ContextVar("outbound_config_loader", default=None)
 
 
 def _endpoint(value):
     parsed = urlsplit(value)
-    if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-            or parsed.username is not None or parsed.password is not None or parsed.fragment):
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+    ):
         raise ValueError("validation_url must be an HTTP(S) URL without credentials")
     _ = parsed.port
     return parsed
@@ -43,9 +62,13 @@ def normalize_config(value):
     result = deepcopy(DEFAULTS) | value
     if type(result["enabled"]) is not bool:
         raise ValueError("enabled must be a boolean")
-    enums = {"mode": {"disabled", "manual", "env"}, "scheme": {"http", "https", "socks5", "socks5h"},
-             "auth_type": {"none", "basic"}, "list_mode": {"blacklist", "whitelist"},
-             "ssl_verify": {"default", "custom_ca", "insecure"}}
+    enums = {
+        "mode": {"disabled", "manual", "env"},
+        "scheme": {"http", "https", "socks5", "socks5h"},
+        "auth_type": {"none", "basic"},
+        "list_mode": {"blacklist", "whitelist"},
+        "ssl_verify": {"default", "custom_ca", "insecure"},
+    }
     for key, allowed in enums.items():
         if not isinstance(result[key], str) or result[key] not in allowed:
             raise ValueError(key + " is invalid")
@@ -55,9 +78,11 @@ def normalize_config(value):
         raise ValueError("Choose manual or env mode when enabling the proxy")
     for key in ("host", "username", "password", "custom_ca_path", "validation_url"):
         item = result[key]
-        if item is not None and (not isinstance(item, str) or len(item) > 4096 or re.search(r"[\x00-\x1f\x7f]", item)):
+        if item is not None and (
+            not isinstance(item, str) or len(item) > 4096 or re.search(r"[\x00-\x1f\x7f]", item)
+        ):
             raise ValueError(key + " must be a string without control characters")
-    result["host"] = (result["host"] or "").strip()
+    result["host"] = cast(str, result["host"] or "").strip()
     if type(result["port"]) is not int or not 1 <= result["port"] <= 65535:
         raise ValueError("port must be an integer from 1 to 65535")
     if result["mode"] == "manual":
@@ -72,7 +97,7 @@ def normalize_config(value):
                     raise ValueError
         except (ValueError, UnicodeError):
             raise ValueError("host is invalid") from None
-        if result["auth_type"] == "basic" and not (result["username"] or "").strip():
+        if result["auth_type"] == "basic" and not cast(str, result["username"] or "").strip():
             raise ValueError("basic authentication requires username")
         parsed = urlsplit(proxy_url(result))
         _ = parsed.port
@@ -81,7 +106,12 @@ def normalize_config(value):
         raise ValueError("list_entries must be an array with at most 500 entries")
     result["list_entries"] = []
     for entry in entries:
-        if not isinstance(entry, str) or not entry.strip() or len(entry) > 2048 or re.search(r"\s", entry.strip()):
+        if (
+            not isinstance(entry, str)
+            or not entry.strip()
+            or len(entry) > 2048
+            or re.search(r"\s", entry.strip())
+        ):
             raise ValueError("list_entries cannot contain empty or invalid entries")
         entry = entry.strip()
         _entry(entry)
@@ -105,11 +135,11 @@ def proxy_url(config):
         if config.get("password"):
             auth += ":" + quote(config["password"], safe="")
         auth += "@"
-    return f'{config["scheme"]}://{auth}{host}:{config["port"]}'
+    return f"{config['scheme']}://{auth}{host}:{config['port']}"
 
 
 def client_options(config, url, *, include_tls=True):
-    options = {"trust_env": False}
+    options: dict[str, Any] = {"trust_env": False}
     mode = config["mode"] if config["enabled"] else "disabled"
     if mode == "disabled":
         return options
@@ -139,6 +169,8 @@ def build_client(config, url, module=httpx, *, sni_hostname=None, **kwargs):
     # HTTPS proxies have a TLS connection of their own in addition to the target.
     proxy = options.get("proxy")
     verify = options.get("verify", True)
+    if verify is True:
+        verify = options["verify"] = system_ssl_context()
     if proxy and urlsplit(proxy).scheme == "https" and verify is not True:
         if verify is False:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -150,10 +182,14 @@ def build_client(config, url, module=httpx, *, sni_hostname=None, **kwargs):
     if sni_hostname and proxy and urlsplit(proxy).scheme in {"http", "https"}:
         from .oauth_proxy import PinnedProxyTransport
 
-        transport_options = {key: options.pop(key) for key in
-                             ("proxy", "verify", "cert", "trust_env", "http1", "http2", "limits") if key in options}
+        transport_options = {
+            key: options.pop(key)
+            for key in ("proxy", "verify", "cert", "trust_env", "http1", "http2", "limits")
+            if key in options
+        }
         options["transport"] = PinnedProxyTransport(
-            module, sni_hostname, proxy_tls=urlsplit(proxy).scheme == "https", **transport_options)
+            module, sni_hostname, proxy_tls=urlsplit(proxy).scheme == "https", **transport_options
+        )
         # The explicit transport owns proxy selection, including env-mode proxies.
         options["trust_env"] = False
     return module.AsyncClient(**options)
@@ -201,7 +237,9 @@ class OutboundTransport(httpx.AsyncBaseTransport):
                 pool.retired = True
             self.pools = {}
             self.config = deepcopy(config)
-        hostname = request.extensions.get("sni_hostname") if "outbound_original_url" in request.extensions else None
+        hostname = (
+            request.extensions.get("sni_hostname") if "outbound_original_url" in request.extensions else None
+        )
         key = (options.get("proxy"), options["trust_env"], hostname)
         if key not in self.pools:
             try:
@@ -288,27 +326,45 @@ async def validate_connection(config):
     probe = dict(config, list_mode="blacklist", list_entries=[])
     try:
         async with asyncio.timeout(5):
-            async with build_client(probe, config["validation_url"], timeout=5, follow_redirects=False) as client:
-                async with client.stream("GET", config["validation_url"]) as response:
-                    status = response.status_code
+            async with (
+                build_client(probe, config["validation_url"], timeout=5, follow_redirects=False) as client,
+                client.stream("GET", config["validation_url"]) as response,
+            ):
+                status = response.status_code
         if status == 407:
-            raise ProxyDiagnosticError("代理认证失败，请检查用户名/密码")
+            raise ProxyDiagnosticError("Proxy authentication failed. Check the username/password")
         if not 200 <= status < 400:
-            raise ProxyDiagnosticError("代理连接成功但无法访问校验目标，请检查代理出站策略或校验 URL")
+            raise ProxyDiagnosticError(
+                "The proxy connected but the check target is unreachable. Check the proxy's outbound policy or the check URL"
+            )
     except httpx.ProxyError:
-        raise ProxyDiagnosticError("代理认证或隧道建立失败，请检查用户名/密码及代理出站策略") from None
+        raise ProxyDiagnosticError(
+            "Proxy authentication or tunnel establishment failed. Check the username/password and the proxy's outbound policy"
+        ) from None
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         current = exc
         while current is not None:
             if isinstance(current, ssl.SSLError):
-                raise ProxyDiagnosticError("SSL 证书验证失败，可配置自定义 CA 或临时关闭验证") from None
+                raise ProxyDiagnosticError(
+                    "SSL certificate verification failed. Configure a custom CA or temporarily disable verification"
+                ) from None
             current = current.__cause__
-        raise ProxyDiagnosticError("无法连接到代理服务器，请检查 host/port 及代理服务是否运行") from None
+        raise ProxyDiagnosticError(
+            "Unable to connect to the proxy server. Check the host/port and whether the proxy service is running"
+        ) from None
     except (TimeoutError, httpx.TimeoutException):
-        raise ProxyDiagnosticError("代理校验超时，请检查代理服务及出站策略") from None
+        raise ProxyDiagnosticError(
+            "Proxy check timed out. Check the proxy service and outbound policy"
+        ) from None
     except (ssl.SSLError, OSError):
-        raise ProxyDiagnosticError("SSL 证书或自定义 CA 无效，请检查证书配置") from None
+        raise ProxyDiagnosticError(
+            "The SSL certificate or custom CA is invalid. Check the certificate configuration"
+        ) from None
     except httpx.HTTPError:
-        raise ProxyDiagnosticError("代理连接成功但无法访问校验目标，请检查代理出站策略") from None
+        raise ProxyDiagnosticError(
+            "The proxy connected but the check target is unreachable. Check the proxy's outbound policy"
+        ) from None
     except ImportError:
-        raise ProxyDiagnosticError("SOCKS 代理需要安装 httpx[socks] 依赖") from None
+        raise ProxyDiagnosticError(
+            "SOCKS proxies require the httpx[socks] dependency to be installed"
+        ) from None

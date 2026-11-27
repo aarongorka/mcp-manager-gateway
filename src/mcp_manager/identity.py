@@ -1,4 +1,5 @@
 """Cookie sessions, opaque API tokens and permission intersections."""
+
 import asyncio
 import hashlib
 import heapq
@@ -155,14 +156,22 @@ async def _password_call(request, method, *args):
 
 
 def expired(value):
-    return value is not None and (value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)) <= now()
+    return (
+        value is not None
+        and (value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)) <= now()
+    )
 
 
 def public(obj):
-    result = {c.name: getattr(obj, c.name) for c in obj.__table__.columns
-              if c.name not in {"password_hash", "token_hash", "token_secret", "auth_version"}}
-    result = {key: value.replace(tzinfo=UTC) if isinstance(value, datetime) and value.tzinfo is None else value
-              for key, value in result.items()}
+    result = {
+        c.name: getattr(obj, c.name)
+        for c in obj.__table__.columns
+        if c.name not in {"password_hash", "token_hash", "token_secret", "auth_version"}
+    }
+    result = {
+        key: value.replace(tzinfo=UTC) if isinstance(value, datetime) and value.tzinfo is None else value
+        for key, value in result.items()
+    }
     if isinstance(obj, ApiToken):
         result["secret_available"] = bool(obj.token_secret)
     return result
@@ -176,11 +185,21 @@ def origin_check(request):
     def origin_key(value):
         try:
             parsed = urlsplit(value)
-            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                    or parsed.username or parsed.password or parsed.path not in {"", "/"}
-                    or parsed.query or parsed.fragment):
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+                or parsed.path not in {"", "/"}
+                or parsed.query
+                or parsed.fragment
+            ):
                 return None
-            return parsed.scheme, parsed.hostname.lower(), parsed.port or (443 if parsed.scheme == "https" else 80)
+            return (
+                parsed.scheme,
+                parsed.hostname.lower(),
+                parsed.port or (443 if parsed.scheme == "https" else 80),
+            )
         except ValueError:
             return None
 
@@ -201,16 +220,27 @@ async def revalidate_user(request: Request, session, *, require_admin: bool = Fa
     set_setting() inside that transaction. This helper never commits.
     """
     try:
-        payload = jwt.decode(request.cookies.get("mcp_session", ""), request.app.state.config.jwt_secret,
-                             algorithms=["HS256"], issuer=ISSUER, audience=AUDIENCE,
-                             options={"require": ["sub", "jti", "iss", "aud"]})
-    except jwt.PyJWTError:
-        raise HTTPException(401, "Login required")
+        payload = jwt.decode(
+            request.cookies.get("mcp_session", ""),
+            request.app.state.config.jwt_secret,
+            algorithms=["HS256"],
+            issuer=ISSUER,
+            audience=AUDIENCE,
+            options={"require": ["sub", "jti", "iss", "aud"]},
+        )
+    except jwt.PyJWTError as exc:
+        raise HTTPException(401, "Login required") from exc
     auth = await session.get(AuthSession, payload["jti"], populate_existing=True)
     user = await session.get(User, payload["sub"], populate_existing=True)
-    if (not user or user.disabled or not auth or auth.revoked
-            or auth.user_id != user.id or auth.auth_version != user.auth_version
-            or expired(auth.expires_at)):
+    if (
+        not user
+        or user.disabled
+        or not auth
+        or auth.revoked
+        or auth.user_id != user.id
+        or auth.auth_version != user.auth_version
+        or expired(auth.expires_at)
+    ):
         raise HTTPException(401, "Session revoked or expired")
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin_check(request)
@@ -236,8 +266,9 @@ async def admin_user(request: Request) -> User:
     return user
 
 
-async def effective_mcp_ids(db: Database, user: User, token: ApiToken | None = None,
-                            *, target_id: str | None = None) -> set[str]:
+async def effective_mcp_ids(
+    db: Database, user: User, token: ApiToken | None = None, *, target_id: str | None = None
+) -> set[str]:
     if user.disabled:
         return set()
     statement = select(McpServer.id).where(McpServer.mode != "disabled")
@@ -357,23 +388,26 @@ def verify_password(value, encoded):
 async def commit_user(s):
     try:
         await s.flush()
-    except IntegrityError:
-        raise HTTPException(409, "Username already exists")
+    except IntegrityError as exc:
+        raise HTTPException(409, "Username already exists") from exc
 
 
 async def last_admin(s):
-    count = await s.scalar(select(func.count()).select_from(User).where(
-        User.role == "admin", User.disabled.is_(False)))
+    count = await s.scalar(
+        select(func.count()).select_from(User).where(User.role == "admin", User.disabled.is_(False))
+    )
     if not count:
         raise HTTPException(409, "At least one enabled administrator is required")
 
 
 async def remove_user(s, user):
     for prefix in ("oauth:", "credential:"):
-        await s.execute(delete(SystemSetting).where(
-            SystemSetting.key.startswith(prefix, autoescape=True),
-            SystemSetting.key.endswith(":" + user.id, autoescape=True),
-        ))
+        await s.execute(
+            delete(SystemSetting).where(
+                SystemSetting.key.startswith(prefix, autoescape=True),
+                SystemSetting.key.endswith(":" + user.id, autoescape=True),
+            )
+        )
     await s.execute(delete(ApiToken).where(ApiToken.user_id == user.id))
     await s.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
     await s.delete(user)
@@ -384,9 +418,11 @@ async def bootstrap(request: Request):
     db = request.app.state.db
     async with db.session() as s:
         initialized = bool(await s.scalar(select(func.count()).select_from(User)))
-    return {"initialized": initialized,
-            "registration_enabled": await get_setting(db, "registration_enabled", True),
-            "title": await get_setting(db, "title", "MCP Manager")}
+    return {
+        "initialized": initialized,
+        "registration_enabled": await get_setting(db, "registration_enabled", True),
+        "title": await get_setting(db, "title", "MCP Manager"),
+    }
 
 
 @router.post("/auth/register")
@@ -407,8 +443,12 @@ async def register(data: Register, request: Request):
         if setting and not setting.value:
             raise HTTPException(403, "Registration is disabled")
         count = await s.scalar(select(func.count()).select_from(User))
-        user = User(username=data.username, email=data.email, password_hash=encoded,
-                    role="admin" if count == 0 else "user")
+        user = User(
+            username=data.username,
+            email=data.email,
+            password_hash=encoded,
+            role="admin" if count == 0 else "user",
+        )
         s.add(user)
         await commit_user(s)
         result = public(user)
@@ -430,15 +470,17 @@ async def login(data: Login, request: Request, response: Response):
     async with db.session() as s:
         candidate = await s.scalar(select(User).where(User.username == data.username))
         snapshot = (
-            candidate.id,
-            candidate.password_hash,
-            candidate.auth_version,
-            candidate.disabled,
-        ) if candidate else None
+            (
+                candidate.id,
+                candidate.password_hash,
+                candidate.auth_version,
+                candidate.disabled,
+            )
+            if candidate
+            else None
+        )
     verified = bool(
-        snapshot
-        and not snapshot[3]
-        and await _password_call(request, "verify", data.password, snapshot[1])
+        snapshot and not snapshot[3] and await _password_call(request, "verify", data.password, snapshot[1])
     )
     if not verified:
         await _rate_limiter(request).record(
@@ -447,6 +489,7 @@ async def login(data: Login, request: Request, response: Response):
             config.login_failure_window,
         )
         raise HTTPException(401, "Invalid username or password")
+    assert snapshot is not None  # verified implies a candidate snapshot
     async with db.locked() as s:
         user = await s.get(User, snapshot[0], populate_existing=True)
         if (
@@ -458,7 +501,10 @@ async def login(data: Login, request: Request, response: Response):
             raise HTTPException(401, "Invalid username or password")
         expiry = now() + timedelta(days=float(days)) if days else None
         session = AuthSession(
-            id=uid(), user_id=user.id, auth_version=user.auth_version, expires_at=expiry,
+            id=uid(),
+            user_id=user.id,
+            auth_version=user.auth_version,
+            expires_at=expiry,
             ip_address=request.client.host[:64] if request.client else None,
             user_agent=(request.headers.get("user-agent") or "")[:1024] or None,
         )
@@ -471,8 +517,15 @@ async def login(data: Login, request: Request, response: Response):
         csrf = secrets.token_urlsafe(32)
         max_age = int(float(days) * 86400) if days else 10 * 365 * 86400
         for name, value, http_only in (("mcp_session", encoded, True), ("mcp_csrf", csrf, False)):
-            response.set_cookie(name, value, httponly=http_only, secure=config.cookie_secure,
-                                samesite="lax", max_age=max_age, path="/")
+            response.set_cookie(
+                name,
+                value,
+                httponly=http_only,
+                secure=config.cookie_secure,
+                samesite="lax",
+                max_age=max_age,
+                path="/",
+            )
         return public(user)
 
 
@@ -536,9 +589,16 @@ async def update_me(data: ProfilePatch, request: Request, user=CURRENT_USER):
 async def sessions(request: Request, user=CURRENT_USER):
     async with request.app.state.db.session() as s:
         rows = (await s.scalars(select(AuthSession).where(AuthSession.user_id == user.id))).all()
-        return [dict(public(row), current=row.id == request.state.session_id,
-                     active=not row.revoked and not expired(row.expires_at)
-                     and row.auth_version == user.auth_version) for row in rows]
+        return [
+            dict(
+                public(row),
+                current=row.id == request.state.session_id,
+                active=not row.revoked
+                and not expired(row.expires_at)
+                and row.auth_version == user.auth_version,
+            )
+            for row in rows
+        ]
 
 
 @router.post("/me/sessions/revoke-others")
@@ -546,10 +606,14 @@ async def sessions(request: Request, user=CURRENT_USER):
 async def revoke_other_sessions(request: Request, user=CURRENT_USER):
     async with request.app.state.db.locked() as s:
         user = await revalidate_user(request, s)
-        rows = (await s.scalars(select(AuthSession).where(
-            AuthSession.user_id == user.id,
-            AuthSession.id != request.state.session_id,
-        ))).all()
+        rows = (
+            await s.scalars(
+                select(AuthSession).where(
+                    AuthSession.user_id == user.id,
+                    AuthSession.id != request.state.session_id,
+                )
+            )
+        ).all()
         for item in rows:
             item.revoked = True
     return {"ok": True, "count": len(rows)}
@@ -560,10 +624,14 @@ async def revoke_other_sessions(request: Request, user=CURRENT_USER):
 async def delete_other_sessions(request: Request, user=CURRENT_USER):
     async with request.app.state.db.locked() as s:
         user = await revalidate_user(request, s)
-        rows = (await s.scalars(select(AuthSession).where(
-            AuthSession.user_id == user.id,
-            AuthSession.id != request.state.session_id,
-        ))).all()
+        rows = (
+            await s.scalars(
+                select(AuthSession).where(
+                    AuthSession.user_id == user.id,
+                    AuthSession.id != request.state.session_id,
+                )
+            )
+        ).all()
         for item in rows:
             await s.delete(item)
     return {"ok": True, "count": len(rows)}
@@ -596,8 +664,13 @@ async def delete_session(session_id: str, request: Request, user=CURRENT_USER):
 
 
 def page_result(items, total, page, page_size):
-    return {"items": [public(x) for x in items], "total": total, "page": page,
-            "page_size": page_size, "total_pages": math.ceil(total / page_size)}
+    return {
+        "items": [public(x) for x in items],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": math.ceil(total / page_size),
+    }
 
 
 async def page_query(db, statement, model, page, page_size):
@@ -605,18 +678,31 @@ async def page_query(db, statement, model, page, page_size):
         raise HTTPException(422, "page >= 1 and page_size between 1 and 200 required")
     async with db.session() as s:
         total = await s.scalar(select(func.count()).select_from(statement.subquery()))
-        items = (await s.scalars(statement.order_by(model.created_at.desc(), model.id)
-                                 .offset((page - 1) * page_size).limit(page_size))).all()
+        items = (
+            await s.scalars(
+                statement.order_by(model.created_at.desc(), model.id)
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).all()
         return page_result(items, total, page, page_size)
 
 
 @router.get("/users")
-async def users(request: Request, q: str = "", page: int = 1, page_size: int = 20,
-                role: str | None = None, disabled: bool | None = None, user=ADMIN_USER):
+async def users(
+    request: Request,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 20,
+    role: str | None = None,
+    disabled: bool | None = None,
+    user=ADMIN_USER,
+):
     statement = select(User)
     if q:
-        statement = statement.where(or_(User.username.contains(q, autoescape=True),
-                                       User.email.contains(q, autoescape=True)))
+        statement = statement.where(
+            or_(User.username.contains(q, autoescape=True), User.email.contains(q, autoescape=True))
+        )
     if role:
         statement = statement.where(User.role == role)
     if disabled is not None:
@@ -665,10 +751,19 @@ async def patch_user(user_id: str, data: UserPatch, request: Request, user=ADMIN
         if not target:
             raise HTTPException(404, "User not found")
         old_role = target.role
-        values = data.model_dump(exclude_unset=True, exclude_none=True, exclude={"current_password", "password"})
-        enrich(details={"changed_fields": sorted(values), "changes": {
-            key: {"old": getattr(target, key), "new": value} for key, value in values.items()
-            if key in {"role", "disabled", "scope_mode", "mcp_ids"}}})
+        values = data.model_dump(
+            exclude_unset=True, exclude_none=True, exclude={"current_password", "password"}
+        )
+        enrich(
+            details={
+                "changed_fields": sorted(values),
+                "changes": {
+                    key: {"old": getattr(target, key), "new": value}
+                    for key, value in values.items()
+                    if key in {"role", "disabled", "scope_mode", "mcp_ids"}
+                },
+            }
+        )
         for key, value in values.items():
             setattr(target, key, value)
         if data.password:
@@ -679,9 +774,14 @@ async def patch_user(user_id: str, data: UserPatch, request: Request, user=ADMIN
         await last_admin(s)
         result = public(target)
     if old_role != target.role:
-        await request.app.state.logs.audit("user.role_change", user.id,
-            {"old_role": old_role, "new_role": target.role}, target_type="user", target_id=user_id,
-            target_name=target.username)
+        await request.app.state.logs.audit(
+            "user.role_change",
+            user.id,
+            {"old_role": old_role, "new_role": target.role},
+            target_type="user",
+            target_id=user_id,
+            target_name=target.username,
+        )
     return result
 
 
@@ -718,9 +818,17 @@ async def owned_token(s, token_id, user):
 
 
 @router.get("/tokens")
-async def tokens(request: Request, q: str = "", page: int = 1, page_size: int = 20,
-                 disabled: bool | None = None, view: Literal["mine", "all"] = "mine",
-                 username: str = "", user_id: str | None = None, user=CURRENT_USER):
+async def tokens(
+    request: Request,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 20,
+    disabled: bool | None = None,
+    view: Literal["mine", "all"] = "mine",
+    username: str = "",
+    user_id: str | None = None,
+    user=CURRENT_USER,
+):
     if page < 1 or not 1 <= page_size <= 200:
         raise HTTPException(422, "page >= 1 and page_size between 1 and 200 required")
     statement = select(ApiToken, User.username).join(User, User.id == ApiToken.user_id)
@@ -742,10 +850,13 @@ async def tokens(request: Request, q: str = "", page: int = 1, page_size: int = 
     db = request.app.state.db
     async with db.session() as session:
         total = await session.scalar(select(func.count()).select_from(statement.subquery()))
-        rows = (await session.execute(
-            statement.order_by(ApiToken.created_at.desc(), ApiToken.id)
-            .offset((page - 1) * page_size).limit(page_size)
-        )).all()
+        rows = (
+            await session.execute(
+                statement.order_by(ApiToken.created_at.desc(), ApiToken.id)
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).all()
     result = {
         "items": [public(token) | {"username": owner_name} for token, owner_name in rows],
         "total": total,
@@ -776,9 +887,13 @@ async def create_token(data: TokenCreate, request: Request, response: Response, 
             raise HTTPException(403, "Only administrators may create proposal-enabled tokens")
         await scope_check(db, owner, data.scope_mode, data.mcp_ids)
         secret, digest, prefix = mint_token()
-        token = ApiToken(**data.model_dump(exclude={"user_id"}), user_id=owner_id,
-                         token_hash=digest, token_secret=encrypt_token_secret(request.app.state.config, secret),
-                         prefix=prefix)
+        token = ApiToken(
+            **data.model_dump(exclude={"user_id"}),
+            user_id=owner_id,
+            token_hash=digest,
+            token_secret=encrypt_token_secret(request.app.state.config, secret),
+            prefix=prefix,
+        )
         s.add(token)
         await s.flush()
         response.headers["Cache-Control"] = "no-store"
@@ -799,7 +914,9 @@ async def reveal_token_secret(token_id: str, request: Request, response: Respons
     async with request.app.state.db.locked() as session:
         user = await revalidate_user(request, session)
         token = await owned_token(session, token_id, user)
-        secret = decrypt_token_secret(request.app.state.config, token.token_secret) if token.token_secret else None
+        secret = (
+            decrypt_token_secret(request.app.state.config, token.token_secret) if token.token_secret else None
+        )
         enrich(target_name=token.name)
     if secret is None:
         return JSONResponse(
@@ -825,11 +942,28 @@ async def patch_token(token_id: str, data: TokenPatch, request: Request, user=CU
         values = data.model_dump(exclude_unset=True)
         if values.get("enable_mcp_proposal") and (user.role != "admin" or owner.role != "admin"):
             raise HTTPException(403, "Only administrators may enable MCP proposals")
-        scope_changed = ((data.scope_mode is not None and data.scope_mode != token.scope_mode)
-                         or (data.mcp_ids is not None and set(data.mcp_ids) != set(token.mcp_ids)))
-        enrich(target_name=token.name, details={"changed_fields": sorted(values), "changes": {
-            key: {"old": getattr(token, key), "new": value} for key, value in values.items()
-            if key in {"disabled", "scope_mode", "mcp_ids", "enable_resource_tools", "enable_mcp_proposal", "expires_at"}}})
+        scope_changed = (data.scope_mode is not None and data.scope_mode != token.scope_mode) or (
+            data.mcp_ids is not None and set(data.mcp_ids) != set(token.mcp_ids)
+        )
+        enrich(
+            target_name=token.name,
+            details={
+                "changed_fields": sorted(values),
+                "changes": {
+                    key: {"old": getattr(token, key), "new": value}
+                    for key, value in values.items()
+                    if key
+                    in {
+                        "disabled",
+                        "scope_mode",
+                        "mcp_ids",
+                        "enable_resource_tools",
+                        "enable_mcp_proposal",
+                        "expires_at",
+                    }
+                },
+            },
+        )
         for key, value in values.items():
             if value is not None or key == "expires_at":
                 setattr(token, key, value)
@@ -837,9 +971,14 @@ async def patch_token(token_id: str, data: TokenPatch, request: Request, user=CU
             await scope_check(db, owner, token.scope_mode, token.mcp_ids)
         await s.flush()
         result = public(token)
-        revoke = (token.disabled or expired(token.expires_at) or scope_changed
-                  or "discovery_mode" in values or "enable_resource_tools" in values
-                  or "enable_mcp_proposal" in values)
+        revoke = (
+            token.disabled
+            or expired(token.expires_at)
+            or scope_changed
+            or "discovery_mode" in values
+            or "enable_resource_tools" in values
+            or "enable_mcp_proposal" in values
+        )
     if revoke:
         await revoke_token_leases(request, token_id)
     return result

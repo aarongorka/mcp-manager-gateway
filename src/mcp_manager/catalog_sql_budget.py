@@ -1,4 +1,5 @@
 """Conservative logical SQL accounting, independent from logs and free database pages."""
+
 from sqlalchemy import text
 
 from .runtime import GatewayError
@@ -6,8 +7,13 @@ from .runtime import GatewayError
 # These are admission estimates including row/index overhead, not physical-file
 # measurements. File/WAL/free-space statistics remain separate in governance.
 TABLES = {
-    "catalog_entries": (("1024+length(CAST({p}summary AS BLOB))+length(CAST({p}search_text AS BLOB))"
-                         "+length(CAST({p}original_name AS BLOB))"), "generation_id"),
+    "catalog_entries": (
+        (
+            "1024+length(CAST({p}summary AS BLOB))+length(CAST({p}search_text AS BLOB))"
+            "+length(CAST({p}original_name AS BLOB))"
+        ),
+        "generation_id",
+    ),
     "catalog_terms": ("256", "term_generation"),
     "catalog_words": ("256+length(CAST({p}term AS BLOB))", None),
     "embedding_vectors": ("512+length(CAST({p}owner AS BLOB))", "generation_id"),
@@ -28,16 +34,20 @@ def migrate_sql_budget(connection):
     for name, (expression, generation) in TABLES.items():
         current = expression.format(p="")
         connection.exec_driver_sql(
-            f"INSERT INTO catalog_sql_usage SELECT '{name}',COALESCE(sum({current}),0),count(*) FROM {name}")
+            f"INSERT INTO catalog_sql_usage SELECT '{name}',COALESCE(sum({current}),0),count(*) FROM {name}"
+        )
         if generation is not None:
             key = "g.id" if generation == "term_generation" else "t." + generation
-            join = (" JOIN catalog_generations g ON g.index_id=t.generation_id"
-                    if generation == "term_generation" else "")
+            join = (
+                " JOIN catalog_generations g ON g.index_id=t.generation_id"
+                if generation == "term_generation"
+                else ""
+            )
             # Aggregate each source once. A correlated aggregate makes upgrades
             # scan every posting for every generation at large installations.
             connection.exec_driver_sql(f"""UPDATE catalog_generation_usage AS u
                 SET estimated_bytes=u.estimated_bytes+totals.bytes
-                FROM (SELECT {key} AS identity,sum({expression.format(p='t.')}) AS bytes
+                FROM (SELECT {key} AS identity,sum({expression.format(p="t.")}) AS bytes
                       FROM {name} t{join} GROUP BY {key}) AS totals
                 WHERE u.id=totals.identity""")
         for action in ("INSERT", "DELETE", "UPDATE"):
@@ -48,8 +58,11 @@ def migrate_sql_budget(connection):
             generation_sql = ""
             if generation is not None:
                 prefix = "OLD." if action == "DELETE" else "NEW."
-                key = (f"(SELECT id FROM catalog_generations WHERE index_id={prefix}generation_id)"
-                       if generation == "term_generation" else prefix + generation)
+                key = (
+                    f"(SELECT id FROM catalog_generations WHERE index_id={prefix}generation_id)"
+                    if generation == "term_generation"
+                    else prefix + generation
+                )
                 if name == "catalog_generations" and action == "INSERT":
                     generation_sql = f"INSERT INTO catalog_generation_usage VALUES(NEW.id,{new});"
                 elif name != "catalog_generations" or action != "DELETE":
@@ -64,16 +77,30 @@ def migrate_sql_budget(connection):
 async def check_sql_budget(session, growth_bytes, *, retiring=False):
     if type(growth_bytes) is not int or growth_bytes < 0:
         raise ValueError("Invalid SQL growth estimate")
-    used, quota = (await session.execute(text("""SELECT
+    used, quota = (
+        await session.execute(
+            text("""SELECT
         (SELECT COALESCE(sum(estimated_bytes),0) FROM catalog_sql_usage),
-        json_extract(data,'$.catalog_sql_bytes') FROM storage_policy_snapshot WHERE id=1"""))).one()
+        json_extract(data,'$.catalog_sql_bytes') FROM storage_policy_snapshot WHERE id=1""")
+        )
+    ).one()
     if used + growth_bytes > quota:
-        raise GatewayError("index_capacity", "Catalog index budget reached; collect retired data or increase the index budget")
+        raise GatewayError(
+            "index_capacity",
+            "Catalog index budget reached; collect retired data or increase the index budget",
+        )
     if retiring:
-        retired, quota = (await session.execute(text("""SELECT
+        retired, quota = (
+            await session.execute(
+                text("""SELECT
             (SELECT COALESCE(sum(u.estimated_bytes),0) FROM catalog_generation_usage u
              WHERE NOT EXISTS(SELECT 1 FROM catalog_heads h
                  WHERE h.generation_id=u.id OR h.pending_id=u.id OR h.refresh_id=u.id)),
-            json_extract(data,'$.retiring_sql_bytes') FROM storage_policy_snapshot WHERE id=1"""))).one()
+            json_extract(data,'$.retiring_sql_bytes') FROM storage_policy_snapshot WHERE id=1""")
+            )
+        ).one()
         if retired >= quota:
-            raise GatewayError("index_capacity", "Retired index backlog reached its budget; let cleanup finish before rebuilding")
+            raise GatewayError(
+                "index_capacity",
+                "Retired index backlog reached its budget; let cleanup finish before rebuilding",
+            )

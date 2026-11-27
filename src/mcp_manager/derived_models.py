@@ -1,4 +1,5 @@
 """Metadata owned only by the disposable derived index."""
+
 import hashlib
 from datetime import UTC, datetime
 
@@ -25,6 +26,7 @@ def utc_now():
 
 class CatalogServer(DerivedBase):
     """A descriptive projection, never an authorization source."""
+
     __tablename__ = "catalog_servers"
     __table_args__ = (Index("ix_catalog_server_rank", "id", "slug"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

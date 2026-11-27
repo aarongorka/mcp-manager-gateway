@@ -18,7 +18,9 @@ def upgrade():
     op.add_column(
         "mcp_proposals",
         sa.Column(
-            "test_error", sa.Text(), nullable=False,
+            "test_error",
+            sa.Text(),
+            nullable=False,
             server_default=sa.text("('')") if op.get_context().dialect.name == "mysql" else "",
         ),
     )

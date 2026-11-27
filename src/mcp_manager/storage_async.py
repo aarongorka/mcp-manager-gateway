@@ -1,5 +1,7 @@
 """Join blocking storage work before propagating cancellation to its owner."""
+
 import asyncio
+import contextlib
 
 
 async def join_task(task):
@@ -17,8 +19,7 @@ async def run_blocking(function, /, *args, **kwargs):
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        try:
+        # Preserve the caller's cancellation after joining.
+        with contextlib.suppress(Exception, asyncio.CancelledError):
             await join_task(task)
-        except (Exception, asyncio.CancelledError):  # noqa: BLE001,S110 - preserve caller cancellation after joining
-            pass
         raise

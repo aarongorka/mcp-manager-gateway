@@ -1,4 +1,5 @@
 """Bounded metadata-only snapshots, always fenced by a fresh authoritative clock."""
+
 import asyncio
 import sys
 from collections import OrderedDict
@@ -58,7 +59,9 @@ class DirectorySnapshots:
     @asynccontextmanager
     async def build(self, allowed_hash, version):
         if self.pending >= 64:
-            raise GatewayError("storage_busy", "Directory build queue is full; retry read-only discovery later")
+            raise GatewayError(
+                "storage_busy", "Directory build queue is full; retry read-only discovery later"
+            )
         self.pending += 1
         lock = self.build_locks.setdefault((allowed_hash, version), asyncio.Lock())
         held = False
@@ -68,7 +71,9 @@ class DirectorySnapshots:
                 held = True
                 await asyncio.wait_for(self.capacity.acquire(), 10)
             except TimeoutError:
-                raise GatewayError("storage_busy", "Directory build is busy; retry read-only discovery later") from None
+                raise GatewayError(
+                    "storage_busy", "Directory build is busy; retry read-only discovery later"
+                ) from None
             try:
                 yield
             finally:
@@ -79,12 +84,30 @@ class DirectorySnapshots:
             self.pending -= 1
 
     def prepare(self, rows, scopes, indexed):
-        fields = ("id", "name", "slug", "description", "tags", "transport", "mode",
-                  "isolation", "revision", "auth_type", "config_isolation", "created_at")
-        safe_rows = tuple(SimpleNamespace(**{
-            field: tuple(getattr(row, field)) if field == "tags" else getattr(row, field)
-            for field in fields if hasattr(row, field)
-        }) for row in rows)
+        fields = (
+            "id",
+            "name",
+            "slug",
+            "description",
+            "tags",
+            "transport",
+            "mode",
+            "isolation",
+            "revision",
+            "auth_type",
+            "config_isolation",
+            "created_at",
+        )
+        safe_rows = tuple(
+            SimpleNamespace(
+                **{
+                    field: tuple(getattr(row, field)) if field == "tags" else getattr(row, field)
+                    for field in fields
+                    if hasattr(row, field)
+                }
+            )
+            for row in rows
+        )
         # These newly built dictionaries stay internal and are read-only after
         # admission. Response lists are copied at their projection boundary.
         payload = safe_rows, dict(scopes), indexed

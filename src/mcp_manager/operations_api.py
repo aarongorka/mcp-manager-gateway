@@ -1,9 +1,11 @@
 """Dashboard, JSONL log operations, settings and background jobs."""
+
 import asyncio
 import json
 from collections import deque
 from contextlib import aclosing
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
@@ -12,25 +14,48 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 
 from .catalog import web_authorizer
-from .database import ApiToken, SystemSetting, get_setting, invalidate_setting_cache
+from .database import ApiToken, SystemSetting, invalidate_setting_cache
 from .identity import admin_user, current_user, effective_mcp_ids
 from .translation import DEFAULT_TRANSLATION_CONFIG, normalize_translation_config
-from .updates import DEFAULT_AUTO_CHECK_INTERVAL_SECONDS, cached_update_status, ignore_update, update_status
 
 router = APIRouter(prefix="/api/v1")
 USER = Depends(current_user)
 ADMIN = Depends(admin_user)
-DEFAULTS = {"title": "MCP Manager", "registration_enabled": True, "jwt_days": 30,
-            "token_auth_enabled": True, "anonymous_scope_mode": "selected", "anonymous_mcp_ids": [],
-            "idle_seconds": 86400, "connection_ttl_seconds": 43200, "refresh_enabled": False, "refresh_cron": "0 3 * * *",
-            "bridge_heartbeat_seconds": 90, "bridge_missed_heartbeats": 3,
-            "startup_failure_threshold": 3, "timezone": "Asia/Shanghai", "embedded_resource.inject": False,
-            "exposeNativeResources": True,
-            "log_retention_days": 0, "audit_log_retention_days": 0, "cors_origins": ["*"], "allowed_hosts": ["*"],
-            "update_auto_check": True, "update_check_interval_seconds": DEFAULT_AUTO_CHECK_INTERVAL_SECONDS,
-            "translation_config": DEFAULT_TRANSLATION_CONFIG}
-FILTERS = {"q", "username", "user_id", "token_id", "mcp_id", "tool_name", "status", "source",
-           "from_time", "to_time"}
+DEFAULTS = {
+    "title": "MCP Manager",
+    "registration_enabled": True,
+    "jwt_days": 30,
+    "token_auth_enabled": True,
+    "anonymous_scope_mode": "selected",
+    "anonymous_mcp_ids": [],
+    "idle_seconds": 86400,
+    "connection_ttl_seconds": 43200,
+    "refresh_enabled": False,
+    "refresh_cron": "0 3 * * *",
+    "bridge_heartbeat_seconds": 90,
+    "bridge_missed_heartbeats": 3,
+    "startup_failure_threshold": 3,
+    "timezone": "Asia/Shanghai",
+    "embedded_resource.inject": False,
+    "exposeNativeResources": True,
+    "log_retention_days": 0,
+    "audit_log_retention_days": 0,
+    "cors_origins": ["*"],
+    "allowed_hosts": ["*"],
+    "translation_config": DEFAULT_TRANSLATION_CONFIG,
+}
+FILTERS = {
+    "q",
+    "username",
+    "user_id",
+    "token_id",
+    "mcp_id",
+    "tool_name",
+    "status",
+    "source",
+    "from_time",
+    "to_time",
+}
 
 
 def format_sse_heartbeat():
@@ -46,11 +71,7 @@ class DashboardEventBuffer:
 
     def publish(self, payload):
         self.sequence += 1
-        event = (
-            f"id: {self.sequence}\n"
-            "event: dashboard\n"
-            f"data: {json.dumps(payload, default=str)}\n\n"
-        )
+        event = f"id: {self.sequence}\nevent: dashboard\ndata: {json.dumps(payload, default=str)}\n\n"
         self.events.append((self.sequence, event))
         return event
 
@@ -96,12 +117,18 @@ async def dashboard(request: Request, user=USER):
             "queue_delay_ms_max",
         )
     }
-    return stats | {"token_count": token_count, "mcp_count": len(rows), "running_count": len(running),
-                    "stopped_count": len(rows) - len(running), "runtime_capacity": public_capacity,
-                    "lease_count": sum(1 for l in state.runtime.leases.values()
-                                       if user.role == "admin" or l.user_id == user.id),
-                    "connection_count": len([r for r in runtime if r["phase"] == "ready"]),
-                    "recent": (await state.logs.query(page_size=10, **scope))["items"]}
+    return stats | {
+        "token_count": token_count,
+        "mcp_count": len(rows),
+        "running_count": len(running),
+        "stopped_count": len(rows) - len(running),
+        "runtime_capacity": public_capacity,
+        "lease_count": sum(
+            1 for lease in state.runtime.leases.values() if user.role == "admin" or lease.user_id == user.id
+        ),
+        "connection_count": len([r for r in runtime if r["phase"] == "ready"]),
+        "recent": (await state.logs.query(page_size=10, **scope))["items"],
+    }
 
 
 @router.get("/tokens/{token_id}/stats")
@@ -128,7 +155,9 @@ async def export_logs(request: Request, user=USER):
     # Freeze the upper time boundary; keyset pagination remains stable as older
     # records are deleted or newer calls arrive during export.
     from .database import now
+
     filters.setdefault("to_time", now().isoformat())
+
     async def stream():
         async with store.export_capacity:
             yield "["
@@ -146,8 +175,12 @@ async def export_logs(request: Request, user=USER):
                 if not items:
                     break
             yield "]"
-    return StreamingResponse(stream(), media_type="application/json",
-                             headers={"Content-Disposition": 'attachment; filename="mcp-logs.json"'})
+
+    return StreamingResponse(
+        stream(),
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="mcp-logs.json"'},
+    )
 
 
 @router.post("/logs/delete")
@@ -157,17 +190,20 @@ async def delete_logs(data: dict, request: Request, user=ADMIN):
     ids = data.get("ids")
     if ids is not None and not isinstance(ids, list):
         raise HTTPException(422, "ids must be an array or null")
+
     async def operation(_):
         await web_authorizer(request)()
         result = await request.app.state.logs.delete(ids, **filters)
         await request.app.state.logs.audit("logs.delete", user.id, {"count": result})
         return result
+
     return await request.app.state.jobs.submit("logs.delete", ["logs"], operation, user.id)
 
 
 @router.post("/logs/rebuild")
 async def rebuild_logs(request: Request, user=ADMIN):
     user = await web_authorizer(request)()
+
     async def operation(_):
         await web_authorizer(request)()
         await request.app.state.logs.audit("logs.rebuild", user.id, {"phase": "started"}, result="pending")
@@ -175,13 +211,15 @@ async def rebuild_logs(request: Request, user=ADMIN):
         await request.app.state.logs.audits.rebuild()
         await request.app.state.logs.audit("logs.rebuild", user.id, {"phase": "completed"})
         return {"rebuilt": True}
+
     return await request.app.state.jobs.submit("logs.rebuild", ["index"], operation, user.id)
 
 
 @router.get("/logs/{log_id}/preview")
 async def log_preview(log_id: str, request: Request, user=USER):
     result = await request.app.state.logs.preview(
-        log_id, user_id=None if user.role == "admin" else user.id, max_bytes=65536)
+        log_id, user_id=None if user.role == "admin" else user.id, max_bytes=65536
+    )
     if not result:
         raise HTTPException(404, "Log not found")
     fresh = await current_user(request)
@@ -196,15 +234,22 @@ async def log_download(log_id: str, request: Request, user=USER):
     reference = await store.reference(log_id, user_id=None if user.role == "admin" else user.id)
     if not reference:
         raise HTTPException(404, "Log not found")
+
     async def stream():
         async for chunk in store.download_chunks(reference):
             fresh = await current_user(request)
             if fresh.role != "admin" and reference["user_id"] != fresh.id:
                 return
             yield chunk
-    return StreamingResponse(stream(), media_type="application/json",
-        headers={"Content-Disposition": 'attachment; filename="mcp-log.json"',
-                 "Cache-Control": "private, no-store"})
+
+    return StreamingResponse(
+        stream(),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="mcp-log.json"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.get("/logs/{log_id}")
@@ -218,6 +263,7 @@ async def log_detail(log_id: str, request: Request, user=USER):
 @router.get("/about")
 async def about(user=USER):
     from .about import PROJECT
+
     return PROJECT
 
 
@@ -231,36 +277,6 @@ async def translation_settings(request: Request, user=USER):
         return normalize_translation_config({})
 
 
-async def _update_status_response(request, user, *, force=False):
-    enabled = await get_setting(request.app.state.db, "update_auto_check", True)
-    if force or enabled:
-        result = await update_status(request.app.state.db, user.id, force=force)
-    else:
-        result = await cached_update_status(request.app.state.db, user.id)
-    return result | {"auto_check_enabled": enabled}
-
-
-@router.get("/update-status")
-async def get_update_status(request: Request, user=USER):
-    return await _update_status_response(request, user)
-
-
-@router.post("/update-status/check")
-async def check_update_status(request: Request, user=USER):
-    return await _update_status_response(request, user, force=True)
-
-
-@router.post("/update-status/ignore")
-async def ignore_update_status(request: Request, user=USER):
-    result = await ignore_update(request.app.state.db, user.id)
-    enabled = await get_setting(request.app.state.db, "update_auto_check", True)
-    result["auto_check_enabled"] = enabled
-    await request.app.state.logs.audit("update.ignore", user.id, {
-        "ignored_version": result["ignored_version"],
-    })
-    return result
-
-
 def normalize_bridge_settings(values):
     # Compatibility with the former interval=0 switch. Do not normalize PATCH
     # input: new zero intervals must fail validation.
@@ -270,7 +286,7 @@ def normalize_bridge_settings(values):
 
 
 @router.get("/settings")
-async def settings(request: Request, user=ADMIN):
+async def settings(request: Request, user=ADMIN) -> dict[str, Any]:
     async with request.app.state.db.session() as s:
         rows = (await s.scalars(select(SystemSetting).where(SystemSetting.key.in_(list(DEFAULTS))))).all()
     return normalize_bridge_settings(DEFAULTS | {r.key: r.value for r in rows})
@@ -290,20 +306,25 @@ async def update_settings(data: dict, request: Request, user=ADMIN):
         result["translation_config"] = normalize_translation_config(result["translation_config"])
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    for key in ("registration_enabled", "token_auth_enabled", "refresh_enabled", "update_auto_check",
-                "embedded_resource.inject", "exposeNativeResources"):
+    for key in (
+        "registration_enabled",
+        "token_auth_enabled",
+        "refresh_enabled",
+        "embedded_resource.inject",
+        "exposeNativeResources",
+    ):
         if not isinstance(result[key], bool):
             raise HTTPException(422, key + " must be a boolean")
     for key in ("jwt_days", "idle_seconds", "log_retention_days", "audit_log_retention_days"):
         if not isinstance(result[key], (int, float)) or isinstance(result[key], bool) or result[key] < 0:
             raise HTTPException(422, key + " must be nonnegative")
-    update_interval = result["update_check_interval_seconds"]
-    if type(update_interval) is not int or not 1 <= update_interval <= 2**31 - 1:
-        raise HTTPException(422, "update_check_interval_seconds must be an integer from 1 to 2147483647")
     connection_ttl = result["connection_ttl_seconds"]
     if type(connection_ttl) is not int or not 0 <= connection_ttl <= 2**31 - 1:
         raise HTTPException(422, "connection_ttl_seconds must be an integer from 0 to 2147483647")
-    for key, minimum, maximum in (("bridge_heartbeat_seconds", 1, 86400), ("bridge_missed_heartbeats", 0, 100)):
+    for key, minimum, maximum in (
+        ("bridge_heartbeat_seconds", 1, 86400),
+        ("bridge_missed_heartbeats", 0, 100),
+    ):
         if type(result[key]) is not int or not minimum <= result[key] <= maximum:
             raise HTTPException(422, key + " must be an integer from " + str(minimum) + " to " + str(maximum))
     threshold = result["startup_failure_threshold"]
@@ -311,9 +332,12 @@ async def update_settings(data: dict, request: Request, user=ADMIN):
         raise HTTPException(422, "startup_failure_threshold must be an integer from 1 to 100")
     if not isinstance(result["title"], str) or not 1 <= len(result["title"]) <= 128:
         raise HTTPException(422, "Title must contain 1–128 characters")
-    if result["anonymous_scope_mode"] not in ("selected", "all") or not isinstance(result["anonymous_mcp_ids"], list):
+    if result["anonymous_scope_mode"] not in ("selected", "all") or not isinstance(
+        result["anonymous_mcp_ids"], list
+    ):
         raise HTTPException(422, "Invalid anonymous scope")
     from .cors import validate_hosts, validate_origins
+
     validate_origins(result["cors_origins"])
     result["allowed_hosts"] = validate_hosts(result["allowed_hosts"])
     if "allowed_hosts" in data:
@@ -357,8 +381,9 @@ async def update_settings(data: dict, request: Request, user=ADMIN):
     if {"log_retention_days", "audit_log_retention_days"} & data.keys():
         request.app.state.retention_next = 0
     if audit_changes:
-        await request.app.state.logs.audit("settings.update", user.id, {"changes": audit_changes},
-                                           target_type="settings")
+        await request.app.state.logs.audit(
+            "settings.update", user.id, {"changes": audit_changes}, target_type="settings"
+        )
     if native_resources_changed:
         await request.app.state.gateway.resource_notifications.changed()
     return result
@@ -366,7 +391,9 @@ async def update_settings(data: dict, request: Request, user=ADMIN):
 
 @router.post("/settings/cron-preview")
 async def cron_preview(data: dict, user=ADMIN):
-    trigger = CronTrigger.from_crontab(data.get("expression", ""), timezone=data.get("timezone", "Asia/Shanghai"))
+    trigger = CronTrigger.from_crontab(
+        data.get("expression", ""), timezone=data.get("timezone", "Asia/Shanghai")
+    )
     current = datetime.now(ZoneInfo(data.get("timezone", "Asia/Shanghai")))
     runs, previous = [], None
     for _ in range(5):
@@ -381,7 +408,8 @@ async def cron_preview(data: dict, user=ADMIN):
 @router.get("/jobs")
 async def jobs(request: Request, page: int = 1, page_size: int = 50, user=USER):
     result = await request.app.state.jobs.store.list_jobs(
-        user_id=None if user.role == "admin" else user.id, page=page, limit=page_size)
+        user_id=None if user.role == "admin" else user.id, page=page, limit=page_size
+    )
     fresh = await current_user(request)
     if fresh.id != user.id or fresh.role != user.role:
         raise HTTPException(403, "Job access changed")
@@ -395,10 +423,12 @@ async def job(job_id: str, request: Request, user=USER):
     if not item or (fresh.role != "admin" and item["user_id"] != fresh.id):
         raise HTTPException(404, "Job not found")
     from starlette.responses import Response
-    etag = '"job-' + item["id"] + '-' + str(item["version"]) + '"'
+
+    etag = '"job-' + item["id"] + "-" + str(item["version"]) + '"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
     from fastapi.responses import JSONResponse
+
     return JSONResponse(item, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
 
 
@@ -439,14 +469,21 @@ async def job_result_download(job_id: str, ordinal: int, request: Request, user=
     ref = await store.get_result_ref(job_id, ordinal)
     if not ref:
         raise HTTPException(404, "Job result not found")
+
     async def stream():
         async with aclosing(store.artifacts.open_download(ref)) as chunks:
             async for chunk in chunks:
                 await authorized_job(job_id, request)
                 yield chunk
-    return StreamingResponse(stream(), media_type="application/json",
-        headers={"Content-Disposition": 'attachment; filename="job-result.json"',
-                 "Cache-Control": "private, no-store"})
+
+    return StreamingResponse(
+        stream(),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="job-result.json"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.post("/jobs/{job_id}/cancel")

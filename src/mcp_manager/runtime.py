@@ -1,4 +1,5 @@
 """A single owner for downstream connections, leases and lifecycle transitions."""
+
 from __future__ import annotations
 
 import asyncio
@@ -9,7 +10,7 @@ import uuid
 from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 from weakref import WeakValueDictionary
 
 from .protocol_errors import is_connection_failure, is_request_error
@@ -25,6 +26,13 @@ def startup_failure_reason(exc):
 
 
 class GatewayError(Exception):
+    # Annotation-only: attributes attached dynamically by callers.
+    oauth_error: str | None
+    oauth_reason: str
+    oauth_http_401: bool
+    catalog_refresh_id: object
+    audit_phase: str
+
     def __init__(self, code: str, message: str, details: dict | None = None):
         self.code = code
         self.details = details or {}
@@ -285,22 +293,35 @@ class Runtime:
         self.instances: dict[tuple, Instance] = {}
         # Waiters keep strong references; inactive session/revision keys can disappear.
         self._locks: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
-        self.on_connect = None
-        self.on_starting = None
-        self.on_start_failure = None
-        self.on_auth_failure = None
-        self.on_lifecycle = None
+        self.on_connect: Any = None
+        self.on_starting: Any = None
+        self.on_start_failure: Any = None
+        self.on_auth_failure: Any = None
+        self.on_lifecycle: Any = None
         self._closing = False
         self.versions: dict[str, int] = {}
         self.credential_versions: dict[tuple, str | None] = {}
 
-    async def _emit_lifecycle(self, action, details, *, target_type, target_id, target_name=None, result="success"):
+    async def _emit_lifecycle(
+        self, action, details, *, target_type, target_id, target_name=None, result="success"
+    ):
         if self.on_lifecycle is None:
             return
         try:
-            await self.on_lifecycle(action, None, details, source="system", actor_type="system",
-                                    username=None, ip=None, request_id=None, target_type=target_type,
-                                    target_id=target_id, target_name=target_name, result=result)
+            await self.on_lifecycle(
+                action,
+                None,
+                details,
+                source="system",
+                actor_type="system",
+                username=None,
+                ip=None,
+                request_id=None,
+                target_type=target_type,
+                target_id=target_id,
+                target_name=target_name,
+                result=result,
+            )
         except Exception as exc:  # noqa: BLE001 - auditing must never prevent lifecycle cleanup
             LOGGER.warning("Lifecycle audit failed for %s: %s", action, type(exc).__name__)
 
@@ -311,30 +332,51 @@ class Runtime:
         if reason == "manual_stop":
             return
         details = {
-            "mcp_id": instance.spec.id, "instance_id": instance.generation,
-            "mode": instance.spec.mode, "isolation": instance.spec.isolation,
+            "mcp_id": instance.spec.id,
+            "instance_id": instance.generation,
+            "mode": instance.spec.mode,
+            "isolation": instance.spec.isolation,
             "revision": instance.spec.revision,
-            "owner_id": instance.spec.credential_owner or (
-                "service" if instance.spec.isolation == "service" else instance.admitted_user),
-            "reason_code": reason, "force": instance.force_stop,
-            "lease_count": len(instance.refs & self.leases.keys()), **context,
+            "owner_id": instance.spec.credential_owner
+            or ("service" if instance.spec.isolation == "service" else instance.admitted_user),
+            "reason_code": reason,
+            "force": instance.force_stop,
+            "lease_count": len(instance.refs & self.leases.keys()),
+            **context,
         }
         if instance.failure:
-            details.update(error_type=type(instance.failure).__name__,
-                           error_code=getattr(instance.failure, "code", "connection_error"))
-        await self._emit_lifecycle("mcp.stop", details, target_type="mcp", target_id=instance.spec.id,
-                                   target_name=instance.spec.name or None,
-                                   result="failure" if instance.failure else "success")
+            details.update(
+                error_type=type(instance.failure).__name__,
+                error_code=getattr(instance.failure, "code", "connection_error"),
+            )
+        await self._emit_lifecycle(
+            "mcp.stop",
+            details,
+            target_type="mcp",
+            target_id=instance.spec.id,
+            target_name=instance.spec.name or None,
+            result="failure" if instance.failure else "success",
+        )
 
-    def create_lease(self, user_id: str, token_id: str, *, ttl: float | None = None,
-                     kind: str = "agent") -> Lease:
+    def create_lease(
+        self, user_id: str, token_id: str, *, ttl: float | None = None, kind: str = "agent"
+    ) -> Lease:
         if self._closing:
             raise GatewayError("shutting_down", "Gateway is shutting down")
         tick = self.clock()
-        lease = Lease(uuid.uuid4().hex, user_id, token_id, ttl, tick, kind,
-                      created=time.time(), created_clock=tick, heartbeat_tick=tick,
-                      heartbeat_seconds=self.bridge_heartbeat_seconds,
-                      missed_heartbeats=self.bridge_missed_heartbeats)
+        lease = Lease(
+            uuid.uuid4().hex,
+            user_id,
+            token_id,
+            ttl,
+            tick,
+            kind,
+            created=time.time(),
+            created_clock=tick,
+            heartbeat_tick=tick,
+            heartbeat_seconds=self.bridge_heartbeat_seconds,
+            missed_heartbeats=self.bridge_missed_heartbeats,
+        )
         self.leases[lease.id] = lease
         return lease
 
@@ -358,8 +400,7 @@ class Runtime:
         lost_bridge = interval > 0 and tick - lease.heartbeat_tick >= interval * missed_heartbeats
         return not lease.in_flight and not lease.pending and (inactive or lost_bridge)
 
-    def check_lease(self, lease_id: str, user_id: str | None = None,
-                    token_id: str | None = None) -> Lease:
+    def check_lease(self, lease_id: str, user_id: str | None = None, token_id: str | None = None) -> Lease:
         lease = self.leases.get(lease_id)
         if not lease or self.lease_expired(lease):
             raise GatewayError("lease_expired", "Lease expired; create a new lease")
@@ -377,8 +418,11 @@ class Runtime:
         return lease
 
     def _key(self, spec: ServerSpec, lease: Lease):
-        scope = lease.id if spec.isolation == "session" else (
-            lease.user_id if spec.isolation == "user" else "service")
+        scope = (
+            lease.id
+            if spec.isolation == "session"
+            else (lease.user_id if spec.isolation == "user" else "service")
+        )
         return spec.id, spec.revision, spec.credential_scope, scope
 
     async def _owner(self, instance: Instance):
@@ -402,19 +446,23 @@ class Runtime:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 -- transport boundary normalizes plugin failures.
-            if (self.on_auth_failure is not None and instance.spec.config.get("auth", {}).get("type") == "oauth"
-                    and oauth_http_401(exc)):
+            if (
+                self.on_auth_failure is not None
+                and instance.spec.config.get("auth", {}).get("type") == "oauth"
+                and oauth_http_401(exc)
+            ):
                 await self.on_auth_failure(instance.spec)
-                exc = GatewayError("auth_required", "授权已失效，请重新授权；本次不会自动重放调用")
+                exc = GatewayError(
+                    "auth_required",
+                    "Authorisation has expired. Please reauthorise; this call will not be replayed automatically",
+                )
             code = getattr(
                 exc,
                 "code",
                 "startup_timeout" if isinstance(exc, TimeoutError) else "startup_failed",
             )
             failure = (
-                exc
-                if isinstance(exc, GatewayError)
-                else GatewayError(code, startup_failure_reason(exc))
+                exc if isinstance(exc, GatewayError) else GatewayError(code, startup_failure_reason(exc))
             )
             from .diagnostics import safe_gateway_error
 
@@ -448,9 +496,14 @@ class Runtime:
             raise GatewayError("shutting_down", "Gateway is shutting down")
         if spec.mode == "disabled":
             raise GatewayError("disabled", "MCP is disabled")
-        if spec.credential_owner and self.credential_versions.get(
-                (spec.id, spec.credential_owner), spec.credential_scope) != spec.credential_scope:
-            raise GatewayError("credential_changed", "OAuth credentials changed; call again with current authorization")
+        if (
+            spec.credential_owner
+            and self.credential_versions.get((spec.id, spec.credential_owner), spec.credential_scope)
+            != spec.credential_scope
+        ):
+            raise GatewayError(
+                "credential_changed", "OAuth credentials changed; call again with current authorization"
+            )
         if self.versions.get(spec.id, spec.revision) != spec.revision:
             raise GatewayError("revision_changed", "MCP configuration changed; refresh the directory")
 
@@ -460,33 +513,48 @@ class Runtime:
         async with self._instance_lock:
             active = [item for item in self.instances.values() if not item.closed.is_set()]
             owned = [item for item in active if item.admitted_user == user_id]
-            if (len(active) < self.capacity.global_instances
-                    and len(owned) < self.capacity.user_instances):
+            if len(active) < self.capacity.global_instances and len(owned) < self.capacity.user_instances:
                 return
             pool = owned if len(owned) >= self.capacity.user_instances else active
-            idle = [item for item in pool if item.phase == "ready" and item.in_flight == 0
-                    and item.spec.mode == "lazy"]
+            idle = [
+                item
+                for item in pool
+                if item.phase == "ready" and item.in_flight == 0 and item.spec.mode == "lazy"
+            ]
             if idle:
                 victim = min(idle, key=lambda item: item.last_activity)
             else:
-                closing = next((item for item in pool if item.in_flight == 0
-                                and item.stop_task is not None and not item.stop_task.done()), None)
+                closing = next(
+                    (
+                        item
+                        for item in pool
+                        if item.in_flight == 0 and item.stop_task is not None and not item.stop_task.done()
+                    ),
+                    None,
+                )
         if victim is not None:
-            stopping = self._stop_instance(victim, idle_seconds=0, reason="capacity_eviction",
-                                           expected_activity=victim.last_activity, clear_refs=True)
+            stopping = self._stop_instance(
+                victim,
+                idle_seconds=0,
+                reason="capacity_eviction",
+                expected_activity=victim.last_activity,
+                clear_refs=True,
+            )
             if wait_budget is None:
                 await stopping
             else:
                 try:
-                    await asyncio.wait_for(stopping, max(.001, wait_budget))
+                    await asyncio.wait_for(stopping, max(0.001, wait_budget))
                 except TimeoutError:
                     raise GatewayError("busy", "Runtime instance capacity is full; retry later") from None
             return
         if closing is not None:
-            timeout = min(float(closing.spec.config.get("stop_timeout", 10)),
-                          self.capacity.queue_timeout if wait_budget is None else wait_budget)
+            timeout = min(
+                float(closing.spec.config.get("stop_timeout", 10)),
+                self.capacity.queue_timeout if wait_budget is None else wait_budget,
+            )
             try:
-                await asyncio.wait_for(closing.closed.wait(), max(.001, timeout))
+                await asyncio.wait_for(closing.closed.wait(), max(0.001, timeout))
             except TimeoutError:
                 raise GatewayError("busy", "Runtime instance capacity is full; retry later") from None
             return
@@ -497,24 +565,41 @@ class Runtime:
         lease = self.check_lease(lease_id)
         key = self._key(spec, lease)
         room_deadline = asyncio.get_running_loop().time() + min(
-            float(spec.config.get("queue_timeout", self.capacity.queue_timeout)), self.capacity.queue_timeout)
+            float(spec.config.get("queue_timeout", self.capacity.queue_timeout)), self.capacity.queue_timeout
+        )
         current = self.instances.get(key)
         if current is None or current.closed.is_set():
-            await self._make_instance_room(lease.user_id, wait_budget=room_deadline - asyncio.get_running_loop().time())
+            await self._make_instance_room(
+                lease.user_id, wait_budget=room_deadline - asyncio.get_running_loop().time()
+            )
         lock = self._locks.setdefault(key, asyncio.Lock())
         while True:
             wait_closed, retry_room = None, False
             async with lock:
                 self._available(spec)
                 self.check_lease(lease_id)
-                other = next((i for k, i in self.instances.items() if k != key and k[0] == key[0]
-                              and k[-1] == key[-1] and not i.closed.is_set()), None)
+                other = next(
+                    (
+                        i
+                        for k, i in self.instances.items()
+                        if k != key and k[0] == key[0] and k[-1] == key[-1] and not i.closed.is_set()
+                    ),
+                    None,
+                )
                 if other:
                     if other.phase not in {"draining", "stopping"}:
-                        asyncio.create_task(self._stop_instance(other, reason=(
-                            "credential_changed" if other.spec.revision == spec.revision else "configuration_changed")))
+                        asyncio.create_task(
+                            self._stop_instance(
+                                other,
+                                reason=(
+                                    "credential_changed"
+                                    if other.spec.revision == spec.revision
+                                    else "configuration_changed"
+                                ),
+                            )
+                        )
                     wait_closed = other.closed
-                instance = self.instances.get(key)
+                instance = cast(Instance, self.instances.get(key))
                 if wait_closed:
                     pass
                 elif instance and instance.phase in ("draining", "stopping"):
@@ -522,14 +607,8 @@ class Runtime:
                 else:
                     if instance is None or instance.closed.is_set():
                         async with self._instance_lock:
-                            active = [
-                                item for item in self.instances.values()
-                                if not item.closed.is_set()
-                            ]
-                            owned = sum(
-                                item.admitted_user == lease.user_id
-                                for item in active
-                            )
+                            active = [item for item in self.instances.values() if not item.closed.is_set()]
+                            owned = sum(item.admitted_user == lease.user_id for item in active)
                             if (
                                 len(active) >= self.capacity.global_instances
                                 or owned >= self.capacity.user_instances
@@ -576,7 +655,9 @@ class Runtime:
             if instance.phase == "failed":
                 if isinstance(instance.failure, GatewayError):
                     raise instance.failure
-                raise GatewayError("startup_failed", instance.error or "MCP startup failed") from instance.failure
+                raise GatewayError(
+                    "startup_failed", instance.error or "MCP startup failed"
+                ) from instance.failure
             async with lock:
                 self.check_lease(lease_id)
                 if instance.phase != "ready":
@@ -588,8 +669,9 @@ class Runtime:
                 instance.drained.clear()
                 return instance
 
-    async def perform(self, spec: ServerSpec, lease_id: str, operation: str,
-                      *args, authorize=None, business=True):
+    async def perform(
+        self, spec: ServerSpec, lease_id: str, operation: str, *args, authorize=None, business=True
+    ):
         if authorize is not None:
             await authorize()
         lease = self.check_lease(lease_id)
@@ -636,12 +718,16 @@ class Runtime:
             if method is None and operation == "ingest_catalog":
                 from .transports import DiscoveryBudget, ingest_capabilities
 
-                async def method(store, scope, operation_authorize=None):
+                async def ingest(store, scope, operation_authorize=None):
                     return await ingest_capabilities(
-                        instance.connection, store, scope,
+                        instance.connection,
+                        store,
+                        scope,
                         budget=DiscoveryBudget.from_config(spec.config),
                         authorize=operation_authorize,
                     )
+
+                method = ingest
             if method is None:
                 raise GatewayError("unsupported_operation", f"MCP does not support {operation}")
             timeout = float(spec.config.get("call_timeout", 60))
@@ -650,48 +736,63 @@ class Runtime:
                 lease.last_call_tick = self.clock()
             return await asyncio.wait_for(method(*args), timeout)
         except GatewayError as exc:
-            if (dispatched and self.on_auth_failure is not None and spec.config.get("auth", {}).get("type") == "oauth"
-                    and oauth_http_401(exc)):
-                await self.on_auth_failure(spec)
             if (
-                instance is not None
-                and exc.code in {
-                    "permission_revoked",
-                    "auth_required",
-                    "credential_changed",
-                    "forbidden",
-                    "lease_expired",
-                }
+                dispatched
+                and self.on_auth_failure is not None
+                and spec.config.get("auth", {}).get("type") == "oauth"
+                and oauth_http_401(exc)
             ):
+                await self.on_auth_failure(spec)
+            if instance is not None and exc.code in {
+                "permission_revoked",
+                "auth_required",
+                "credential_changed",
+                "forbidden",
+                "lease_expired",
+            }:
                 instance.refs.discard(lease_id)
             raise
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            if (self.on_auth_failure is not None and spec.config.get("auth", {}).get("type") == "oauth"
-                    and oauth_http_401(exc)):
+            if (
+                self.on_auth_failure is not None
+                and spec.config.get("auth", {}).get("type") == "oauth"
+                and oauth_http_401(exc)
+            ):
                 await self.on_auth_failure(spec)
-                raise GatewayError("auth_required", "授权已失效，请重新授权；本次不会自动重放调用") from exc
+                raise GatewayError(
+                    "auth_required",
+                    "Authorisation has expired. Please reauthorise; this call will not be replayed automatically",
+                ) from exc
             if not dispatched:
                 if instance is not None:
                     instance.refs.discard(lease_id)
                 raise
+            assert instance is not None  # dispatched is only set once the instance is acquired
             if is_request_error(exc):
                 raise GatewayError("downstream_error", str(exc)) from exc
             # Invalid response schemas do not imply a dead transport. Preserve
             # outcome_unknown/no-replay while leaving the healthy instance usable.
             from pydantic import ValidationError as ResponseValidationError
+
             if isinstance(exc, ResponseValidationError):
                 raise GatewayError("outcome_unknown", str(exc), {"connection_failed": False}) from exc
             lock = self._locks.setdefault(instance.key, asyncio.Lock())
             async with lock:
                 instance.phase = "draining"
                 if not instance.stop_context:
-                    instance.stop_context = {"reason_code": "connection_error", "error_type": type(exc).__name__}
+                    instance.stop_context = {
+                        "reason_code": "connection_error",
+                        "error_type": type(exc).__name__,
+                    }
                 instance.refs.clear()
             code = "outcome_unknown" if business else "connection_error"
-            raise GatewayError(code, str(exc) or "Downstream did not return a result",
-                               {"connection_failed": is_connection_failure(exc)}) from exc
+            raise GatewayError(
+                code,
+                str(exc) or "Downstream did not return a result",
+                {"connection_failed": is_connection_failure(exc)},
+            ) from exc
         finally:
             if business:
                 lease.pending -= 1
@@ -712,8 +813,9 @@ class Runtime:
                     if instance.in_flight == 0:
                         instance.drained.set()
                     stopping = instance.phase == "draining" and instance.in_flight == 0
-                    unreferenced = (not instance.refs and instance.spec.mode == "lazy"
-                                    and instance.in_flight == 0)
+                    unreferenced = (
+                        not instance.refs and instance.spec.mode == "lazy" and instance.in_flight == 0
+                    )
                 if stopping:
                     await self._stop_instance(instance)
                 elif unreferenced:
@@ -731,41 +833,68 @@ class Runtime:
         """Reject unavailable revisions through the public runtime boundary."""
         self._available(spec)
 
-    async def stop_instance(self, instance: Instance, *, force=False, only_unreferenced=False, clear_refs=False,
-                            reason=None):
+    async def stop_instance(
+        self, instance: Instance, *, force=False, only_unreferenced=False, clear_refs=False, reason=None
+    ):
         """Stop one runtime instance without exposing lifecycle internals."""
         await self._stop_instance(
             instance, force=force, only_unreferenced=only_unreferenced, clear_refs=clear_refs, reason=reason
         )
 
-    async def _stop_instance(self, instance: Instance, *, force=False, only_unreferenced=False,
-                             idle_seconds=None, expected_activity=None, clear_refs=False,
-                             require_idle=False, reason=None, lease_id=None, operation_id=None):
+    async def _stop_instance(
+        self,
+        instance: Instance,
+        *,
+        force=False,
+        only_unreferenced=False,
+        idle_seconds=None,
+        expected_activity=None,
+        clear_refs=False,
+        require_idle=False,
+        reason=None,
+        lease_id=None,
+        operation_id=None,
+    ):
         lock = self._locks.setdefault(instance.key, asyncio.Lock())
         async with lock:
-            if (instance.closed.is_set() or instance.phase == "stopped"
-                    or self.instances.get(instance.key) is not instance):
+            if (
+                instance.closed.is_set()
+                or instance.phase == "stopped"
+                or self.instances.get(instance.key) is not instance
+            ):
                 return
             if idle_seconds is not None and (
-                    instance.spec.mode != "lazy" or instance.phase != "ready" or instance.in_flight
-                    or (expected_activity is not None and instance.last_activity != expected_activity)
-                    or self.clock() - instance.last_activity < idle_seconds):
+                instance.spec.mode != "lazy"
+                or instance.phase != "ready"
+                or instance.in_flight
+                or (expected_activity is not None and instance.last_activity != expected_activity)
+                or self.clock() - instance.last_activity < idle_seconds
+            ):
                 return
             if only_unreferenced and instance.refs:
                 return
             if require_idle and (instance.in_flight or instance.phase == "starting"):
                 raise GatewayError("busy", "MCP has active calls or is starting; retry after completion")
             if not instance.stop_context:
-                instance.stop_context = {"reason_code": reason or (
-                    "idle_timeout" if idle_seconds is not None else
-                    "unreferenced" if only_unreferenced else "stop_requested")}
+                instance.stop_context = {
+                    "reason_code": reason
+                    or (
+                        "idle_timeout"
+                        if idle_seconds is not None
+                        else "unreferenced"
+                        if only_unreferenced
+                        else "stop_requested"
+                    )
+                }
                 if lease_id:
                     instance.stop_context["lease_id"] = lease_id
                 if operation_id:
                     instance.stop_context["operation_id"] = operation_id
                 if idle_seconds is not None:
-                    instance.stop_context.update(idle_seconds=max(0., self.clock() - instance.last_activity),
-                                                 idle_limit_seconds=idle_seconds)
+                    instance.stop_context.update(
+                        idle_seconds=max(0.0, self.clock() - instance.last_activity),
+                        idle_limit_seconds=idle_seconds,
+                    )
             if clear_refs:
                 instance.refs.clear()
             instance.force_stop |= force
@@ -809,34 +938,54 @@ class Runtime:
             interval, missed = self.bridge_heartbeat_policy(lease)
             heartbeat_lost = interval > 0 and self.clock() - lease.heartbeat_tick >= interval * missed
             # The lease has already been revoked. Instance closures are separate facts.
-            await self._emit_lifecycle("lease.disconnect", {
-                "lease_id": lease_id, "owner_id": lease.user_id, "token_id": lease.token_id,
-                "kind": lease.kind, "operation_id": operation_id,
-                "reason_code": "bridge_heartbeat_timeout" if heartbeat_lost else "lease_timeout",
-                "idle_seconds": max(0., self.clock() - lease.touched),
-                "timeout_seconds": self.lease_timeout(lease),
-                "heartbeat_timeout_seconds": interval * missed if interval else None,
-                "mcp_ids": sorted({instance.spec.id for instance in affected}),
-                "instance_ids": [instance.generation for instance in affected], "released": True,
-            }, target_type="lease", target_id=lease_id)
+            await self._emit_lifecycle(
+                "lease.disconnect",
+                {
+                    "lease_id": lease_id,
+                    "owner_id": lease.user_id,
+                    "token_id": lease.token_id,
+                    "kind": lease.kind,
+                    "operation_id": operation_id,
+                    "reason_code": "bridge_heartbeat_timeout" if heartbeat_lost else "lease_timeout",
+                    "idle_seconds": max(0.0, self.clock() - lease.touched),
+                    "timeout_seconds": self.lease_timeout(lease),
+                    "heartbeat_timeout_seconds": interval * missed if interval else None,
+                    "mcp_ids": sorted({instance.spec.id for instance in affected}),
+                    "instance_ids": [instance.generation for instance in affected],
+                    "released": True,
+                },
+                target_type="lease",
+                target_id=lease_id,
+            )
         for instance in affected:
             lock = self._locks.setdefault(instance.key, asyncio.Lock())
             async with lock:
                 instance.refs.discard(lease_id)
                 stop = not keep_alive and not instance.refs and instance.spec.mode == "lazy"
             if stop:
-                await self._stop_instance(instance, only_unreferenced=True,
-                                          reason="lease_expired" if if_expired else reason,
-                                          lease_id=lease_id, operation_id=operation_id)
+                await self._stop_instance(
+                    instance,
+                    only_unreferenced=True,
+                    reason="lease_expired" if if_expired else reason,
+                    lease_id=lease_id,
+                    operation_id=operation_id,
+                )
         return lease is not None
 
-    async def stop_server(self, server_id: str, *, force=False, require_idle=False, revision=None, reason=None):
-        instances = [i for i in self.instances.values() if i.spec.id == server_id
-                     and (revision is None or i.spec.revision == revision)]
+    async def stop_server(
+        self, server_id: str, *, force=False, require_idle=False, revision=None, reason=None
+    ):
+        instances = [
+            i
+            for i in self.instances.values()
+            if i.spec.id == server_id and (revision is None or i.spec.revision == revision)
+        ]
         if require_idle and any(i.in_flight or i.phase == "starting" for i in instances):
             raise GatewayError("busy", "MCP has active calls or is starting; retry after completion")
         for instance in instances:
-            await self._stop_instance(instance, force=force, require_idle=require_idle, clear_refs=True, reason=reason)
+            await self._stop_instance(
+                instance, force=force, require_idle=require_idle, clear_refs=True, reason=reason
+            )
 
     async def invalidate_credential(self, server_id, owner):
         self.credential_versions[(server_id, owner)] = None
@@ -855,19 +1004,26 @@ class Runtime:
         owned = []
         if user_id is not None and token_id is None:
             # Eager personal connections outlive their maintenance leases.
-            owned = [i for i in self.instances.values()
-                     if i.spec.credential_owner == user_id
-                     or (i.spec.isolation == "user" and i.key[-1] == user_id)]
+            owned = [
+                i
+                for i in self.instances.values()
+                if i.spec.credential_owner == user_id or (i.spec.isolation == "user" and i.key[-1] == user_id)
+            ]
             for instance in owned:
                 if instance.spec.credential_owner == user_id:
                     self.credential_versions[(instance.spec.id, user_id)] = None
-        owned.extend(i for i in self.instances.values() if i not in owned
-                     and i.spec.isolation == "session"
-                     and (user_id is None or i.admitted_user == user_id)
-                     and (token_id is None or i.admitted_token == token_id))
+        owned.extend(
+            i
+            for i in self.instances.values()
+            if i not in owned
+            and i.spec.isolation == "session"
+            and (user_id is None or i.admitted_user == user_id)
+            and (token_id is None or i.admitted_token == token_id)
+        )
         for lease in list(self.leases.values()):
             if (user_id is None or lease.user_id == user_id) and (
-                    token_id is None or lease.token_id == token_id):
+                token_id is None or lease.token_id == token_id
+            ):
                 await self.release(lease.id)
         for instance in owned:
             await self._stop_instance(instance, clear_refs=True)
@@ -881,8 +1037,9 @@ class Runtime:
             if instance.phase == "draining" and instance.in_flight == 0:
                 await self._stop_instance(instance)
             elif instance.spec.mode == "lazy" and idle > 0:
-                await self._stop_instance(instance, idle_seconds=idle,
-                                          expected_activity=instance.last_activity, clear_refs=True)
+                await self._stop_instance(
+                    instance, idle_seconds=idle, expected_activity=instance.last_activity, clear_refs=True
+                )
 
     def lease_status(self, *, user_id: str | None = None):
         """Copy runtime metadata without I/O, credentials or downstream startup."""
@@ -890,10 +1047,14 @@ class Runtime:
         bindings = {}
         for instance in self.instances.values():
             snapshot = {
-                "server_id": instance.spec.id, "generation": instance.generation,
-                "phase": instance.phase, "mode": instance.spec.mode,
-                "isolation": instance.spec.isolation, "lease_count": len(instance.refs),
-                "in_flight": instance.in_flight, "waiters": instance.waiters,
+                "server_id": instance.spec.id,
+                "generation": instance.generation,
+                "phase": instance.phase,
+                "mode": instance.spec.mode,
+                "isolation": instance.spec.isolation,
+                "lease_count": len(instance.refs),
+                "in_flight": instance.in_flight,
+                "waiters": instance.waiters,
             }
             for lease_id in instance.refs:
                 bindings.setdefault(lease_id, []).append(snapshot.copy())
@@ -901,47 +1062,70 @@ class Runtime:
         for lease in self.leases.values():
             if user_id is not None and lease.user_id != user_id:
                 continue
-            idle = max(0., now - lease.touched)
+            idle = max(0.0, now - lease.touched)
             ttl = self.lease_timeout(lease)
             touched_at = lease.created + (lease.touched - lease.created_clock)
-            remaining = None if ttl is None else max(0., ttl - idle)
+            remaining = None if ttl is None else max(0.0, ttl - idle)
             expired = self.lease_expired(lease, now=now)
             interval, missed_heartbeats = self.bridge_heartbeat_policy(lease)
-            status = ("expired" if expired else "active" if lease.in_flight or lease.pending else
-                      "expiring" if remaining is not None and remaining <= 15 else "idle")
-            result.append({
-                "id": lease.id, "lease_id": lease.id,
-                "user_id": lease.user_id, "token_id": lease.token_id, "kind": lease.kind,
-                "created_at": lease.created, "touched_at": touched_at, "idle_seconds": idle,
-                "ttl": ttl, "expires_in": remaining,
-                "expires_at": None if ttl is None else touched_at + ttl,
-                "expired": expired, "status": status, "in_flight": lease.in_flight,
-                "queued_calls": max(0, lease.pending - lease.in_flight),
-                "call_count": lease.call_count,
-                "last_call_at": (None if lease.last_call_tick is None else
-                                 lease.created + lease.last_call_tick - lease.created_clock),
-                "bridge_heartbeat_seconds": lease.heartbeat_seconds if lease.kind == "bridge" else None,
-                "bridge_heartbeat_detection_enabled": interval > 0 if lease.kind == "bridge" else None,
-                "bridge_missed_heartbeats": (min(missed_heartbeats,
-                    int(max(0, now - lease.heartbeat_tick) // interval))
-                    if interval else None),
-                "bridge_disconnect_at": (lease.created + lease.heartbeat_tick - lease.created_clock
-                    + interval * missed_heartbeats
-                    if interval else None),
-                "instances": bindings.get(lease.id, []),
-            })
+            status = (
+                "expired"
+                if expired
+                else "active"
+                if lease.in_flight or lease.pending
+                else "expiring"
+                if remaining is not None and remaining <= 15
+                else "idle"
+            )
+            result.append(
+                {
+                    "id": lease.id,
+                    "lease_id": lease.id,
+                    "user_id": lease.user_id,
+                    "token_id": lease.token_id,
+                    "kind": lease.kind,
+                    "created_at": lease.created,
+                    "touched_at": touched_at,
+                    "idle_seconds": idle,
+                    "ttl": ttl,
+                    "expires_in": remaining,
+                    "expires_at": None if ttl is None else touched_at + ttl,
+                    "expired": expired,
+                    "status": status,
+                    "in_flight": lease.in_flight,
+                    "queued_calls": max(0, lease.pending - lease.in_flight),
+                    "call_count": lease.call_count,
+                    "last_call_at": (
+                        None
+                        if lease.last_call_tick is None
+                        else lease.created + lease.last_call_tick - lease.created_clock
+                    ),
+                    "bridge_heartbeat_seconds": lease.heartbeat_seconds if lease.kind == "bridge" else None,
+                    "bridge_heartbeat_detection_enabled": interval > 0 if lease.kind == "bridge" else None,
+                    "bridge_missed_heartbeats": (
+                        min(missed_heartbeats, int(max(0, now - lease.heartbeat_tick) // interval))
+                        if interval
+                        else None
+                    ),
+                    "bridge_disconnect_at": (
+                        lease.created
+                        + lease.heartbeat_tick
+                        - lease.created_clock
+                        + interval * missed_heartbeats
+                        if interval
+                        else None
+                    ),
+                    "instances": bindings.get(lease.id, []),
+                }
+            )
         return result
 
     def capacity_status(self):
-        active_instances = [
-            item for item in self.instances.values() if not item.closed.is_set()
-        ]
+        active_instances = [item for item in self.instances.values() if not item.closed.is_set()]
         status = self._business_gate.status()
         status.update(
             instances=len(active_instances),
-            instances_by_user=dict(Counter(
-                item.admitted_user for item in active_instances
-            )),
+            instances_by_user=dict(Counter(item.admitted_user for item in active_instances)),
             instance_waiters=sum(item.waiters for item in active_instances),
         )
         return status
@@ -949,25 +1133,36 @@ class Runtime:
     def status(self, *, user_id: str | None = None):
         result = []
         for instance in self.instances.values():
-            visible = [self.leases[l] for l in instance.refs if l in self.leases]
+            visible = [self.leases[ref] for ref in instance.refs if ref in self.leases]
             if user_id is not None:
-                shared = (instance.spec.isolation == "service"
-                          and instance.spec.credential_owner in {"", "service"})
-                owned = (instance.spec.credential_owner == user_id
-                         or (instance.spec.isolation == "user" and instance.key[-1] == user_id))
-                if not shared and not owned and not any(l.user_id == user_id for l in visible):
+                shared = instance.spec.isolation == "service" and instance.spec.credential_owner in {
+                    "",
+                    "service",
+                }
+                owned = instance.spec.credential_owner == user_id or (
+                    instance.spec.isolation == "user" and instance.key[-1] == user_id
+                )
+                if not shared and not owned and not any(lease.user_id == user_id for lease in visible):
                     continue
-            result.append({"server_id": instance.spec.id, "generation": instance.generation,
-                           "phase": instance.phase, "lease_count": len(instance.refs),
-                           "in_flight": instance.in_flight, "last_error": instance.error,
-                           "idle_seconds": max(0, self.clock() - instance.last_activity)})
+            result.append(
+                {
+                    "server_id": instance.spec.id,
+                    "generation": instance.generation,
+                    "phase": instance.phase,
+                    "lease_count": len(instance.refs),
+                    "in_flight": instance.in_flight,
+                    "last_error": instance.error,
+                    "idle_seconds": max(0, self.clock() - instance.last_activity),
+                }
+            )
         return result
 
     async def close(self):
         self._closing = True
         self.leases.clear()
-        await asyncio.gather(*(self._stop_instance(i, force=True, reason="shutdown")
-                               for i in list(self.instances.values())))
+        await asyncio.gather(
+            *(self._stop_instance(i, force=True, reason="shutdown") for i in list(self.instances.values()))
+        )
 
 
 def oauth_http_401(error):
@@ -978,9 +1173,13 @@ def oauth_http_401(error):
         if id(item) in visited:
             continue
         visited.add(id(item))
-        if (getattr(item, "oauth_http_401", False)
-                or getattr(getattr(item, "response", None), "status_code", None) == 401):
+        if (
+            getattr(item, "oauth_http_401", False)
+            or getattr(getattr(item, "response", None), "status_code", None) == 401
+        ):
             return True
         pending.extend(getattr(item, "exceptions", ()))
-        pending.extend(value for value in (getattr(item, "__cause__", None), getattr(item, "__context__", None)) if value)
+        pending.extend(
+            value for value in (getattr(item, "__cause__", None), getattr(item, "__context__", None)) if value
+        )
     return False

@@ -1,4 +1,5 @@
 """Persist generation-bound embedding metadata and batch artifact references."""
+
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.mysql import DATETIME

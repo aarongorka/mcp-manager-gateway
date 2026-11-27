@@ -1,4 +1,5 @@
 """Credential-free, immutable catalog references shared across database backends."""
+
 from dataclasses import dataclass
 
 

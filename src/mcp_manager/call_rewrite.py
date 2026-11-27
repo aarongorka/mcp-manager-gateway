@@ -3,6 +3,7 @@
 Only offset mappings are staged in the existing derived database. Durable
 deletion intent remains authoritative until source and projection cutover.
 """
+
 import json
 import os
 
@@ -26,13 +27,28 @@ class CallRewriter:
                 identity = None
             identities.append(identity)
         with owner.lock:
-            removed = {row[0] for row in owner.conn.execute(
-                "SELECT id FROM call_deletions WHERE id IN (" +
-                ",".join("?" for _ in identities) + ")", identities)}
+            removed = {
+                row[0]
+                for row in owner.conn.execute(
+                    "SELECT id FROM call_deletions WHERE id IN (" + ",".join("?" for _ in identities) + ")",
+                    identities,
+                )
+            }
         mappings = []
-        kept = [(record, identity) for record, identity in zip(records, identities, strict=True) if identity not in removed]
-        admission.grow(operation, max(4096, target.tell() + sum(len(record[1]) for record, _id in kept)
-                                     + (self.mapping_rows + len(kept)) * 128))
+        kept = [
+            (record, identity)
+            for record, identity in zip(records, identities, strict=True)
+            if identity not in removed
+        ]
+        admission.grow(
+            operation,
+            max(
+                4096,
+                target.tell()
+                + sum(len(record[1]) for record, _id in kept)
+                + (self.mapping_rows + len(kept)) * 128,
+            ),
+        )
         for (offset, raw), identity in zip(records, identities, strict=True):
             if identity in removed:
                 continue
@@ -78,8 +94,11 @@ class CallRewriter:
                     # Close the original descriptor before Windows replacement.
                     with owner.lock, owner.sources.lock:
                         current = path.stat()
-                        if (owner.sources.generation(path) != generation
-                                or current.st_ino != stat.st_ino or current.st_size < stat.st_size):
+                        if (
+                            owner.sources.generation(path) != generation
+                            or current.st_ino != stat.st_ino
+                            or current.st_size < stat.st_size
+                        ):
                             raise GatewayError("log_source_changed", "Call source changed; retry cleanup")
                         with path.open("rb") as tail, temporary.open("ab") as target:
                             tail.seek(stat.st_size)
@@ -115,25 +134,39 @@ class CallRewriter:
         connection = owner.conn
         try:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute("""UPDATE calls SET offset=(
+            connection.execute(
+                """UPDATE calls SET offset=(
                 SELECT new_offset FROM call_rewrite_offsets
                 WHERE rewrite_id=? AND old_offset=calls.offset)
                 WHERE path=? AND EXISTS(SELECT 1 FROM call_rewrite_offsets
-                WHERE rewrite_id=? AND old_offset=calls.offset)""", [operation, name, operation])
+                WHERE rewrite_id=? AND old_offset=calls.offset)""",
+                [operation, name, operation],
+            )
             # Moving downwards in place can collide with a still-unmoved primary
             # key. A transaction-local negative range makes both passes unique.
             connection.execute("UPDATE call_payload_roots SET offset=-offset-1 WHERE path=?", [name])
-            connection.execute("""DELETE FROM call_payload_roots WHERE path=?
+            connection.execute(
+                """DELETE FROM call_payload_roots WHERE path=?
                 AND NOT EXISTS(SELECT 1 FROM call_rewrite_offsets WHERE rewrite_id=?
-                AND old_offset=-call_payload_roots.offset-1)""", [name, operation])
-            connection.execute("""UPDATE call_payload_roots SET offset=(
+                AND old_offset=-call_payload_roots.offset-1)""",
+                [name, operation],
+            )
+            connection.execute(
+                """UPDATE call_payload_roots SET offset=(
                 SELECT new_offset FROM call_rewrite_offsets WHERE rewrite_id=?
-                AND old_offset=-call_payload_roots.offset-1) WHERE path=?""", [operation, name])
-            connection.execute("""DELETE FROM call_event_sources WHERE path=?
-                AND id IN (SELECT id FROM call_deletions)""", [name])
+                AND old_offset=-call_payload_roots.offset-1) WHERE path=?""",
+                [operation, name],
+            )
+            connection.execute(
+                """DELETE FROM call_event_sources WHERE path=?
+                AND id IN (SELECT id FROM call_deletions)""",
+                [name],
+            )
             if new_size:
                 owner._set_offset(name, new_size)
-                connection.execute("INSERT OR REPLACE INTO call_source_versions VALUES(?,?)", [name, generation])
+                connection.execute(
+                    "INSERT OR REPLACE INTO call_source_versions VALUES(?,?)", [name, generation]
+                )
             else:
                 for table in ("index_offsets", "call_source_versions"):
                     connection.execute("DELETE FROM " + table + " WHERE path=?", [name])

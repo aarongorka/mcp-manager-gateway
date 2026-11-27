@@ -1,4 +1,5 @@
 """Persistent metadata for generation-bound embedding vector batches."""
+
 from datetime import datetime
 
 from sqlalchemy import BigInteger, ForeignKey, Index, Integer, String, Text

@@ -1,4 +1,5 @@
 """Single-use browser-bound OAuth flows and bounded diagnostic tombstones."""
+
 import hashlib
 import time
 from collections import OrderedDict
@@ -11,14 +12,14 @@ MAX_RECENT_STATES = 4096
 
 def state_error(reason, status=403):
     messages = {
-        "state_missing": "缺少授权 state，请重新发起授权。",
-        "state_expired": "授权 state 已过期，请关闭旧授权标签页后重新授权。",
-        "state_used": "授权 state 已使用，请勿重复提交旧回调。",
-        "state_mismatch": "授权 state 无效或已被新的流程替代，请关闭旧授权标签页后重新授权。",
-        "code_exchange_failed": "授权码交换失败，请检查服务配置后重新授权。",
+        "state_missing": "Missing authorisation state. Please start authorisation again.",
+        "state_expired": "The authorisation state has expired. Close the old authorisation tab and reauthorise.",
+        "state_used": "The authorisation state has already been used. Do not resubmit an old callback.",
+        "state_mismatch": "The authorisation state is invalid or has been superseded by a newer flow. Close the old authorisation tab and reauthorise.",
+        "code_exchange_failed": "Authorisation code exchange failed. Check the service configuration and reauthorise.",
     }
     error = HTTPException(status, "OAuth " + reason + ": " + messages[reason])
-    error.oauth_reason = reason
+    error.oauth_reason = reason  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[missing-attribute] -- dynamic attribute on HTTPException
     return error
 
 
@@ -63,7 +64,9 @@ class OAuthFlows:
                 self.registration_epochs[key] = self.registration_epochs.get(key, 0) + 1
         cleared = 0
         for state, pending in list(self.pending.items()):
-            if pending["server_id"] == server_id and (owner is None or pending.get("owner", pending["user_id"]) == owner):
+            if pending["server_id"] == server_id and (
+                owner is None or pending.get("owner", pending["user_id"]) == owner
+            ):
                 self.pending.pop(state)
                 self.remember(state, pending, "state_mismatch")
                 cleared += 1

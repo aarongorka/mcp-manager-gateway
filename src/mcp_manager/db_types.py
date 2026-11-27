@@ -1,6 +1,8 @@
 """Portable UTC timestamps, exact identifiers and finite JSON serialization."""
+
 import json
 from datetime import UTC
+from typing import Any
 
 from sqlalchemy import DateTime, String
 from sqlalchemy.dialects.mysql import DATETIME
@@ -38,10 +40,14 @@ def strict_json_dumps(value):
 
 def engine_options(settings):
     url = make_url(settings.database_url)
-    options = {"json_serializer": strict_json_dumps}
+    options: dict[str, Any] = {"json_serializer": strict_json_dumps}
     if url.get_backend_name() == "mysql":
         options.update(
-            pool_pre_ping=True, pool_recycle=1800, pool_size=5, max_overflow=5,
-            pool_timeout=10, connect_args={"connect_timeout": 10, "charset": "utf8mb4"},
+            pool_pre_ping=True,
+            pool_recycle=1800,
+            pool_size=5,
+            max_overflow=5,
+            pool_timeout=10,
+            connect_args={"connect_timeout": 10, "charset": "utf8mb4"},
         )
     return options

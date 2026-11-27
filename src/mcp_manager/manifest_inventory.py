@@ -1,4 +1,5 @@
 """Rebuild historical pins from verified files without restoring a visible catalog."""
+
 import asyncio
 import codecs
 import json
@@ -34,7 +35,7 @@ async def manifest_batches(artifacts, ref):
                         raise GatewayError("artifact_corrupt", "Manifest header exceeds budget")
                     continue
                 metadata = json.loads(buffer[:position] + "}")
-                buffer = buffer[position + len(MARKER):]
+                buffer = buffer[position + len(MARKER) :]
                 yield metadata, []
             while not finished:
                 buffer = buffer.lstrip()
@@ -51,9 +52,9 @@ async def manifest_batches(artifacts, ref):
                     buffer, separator = buffer[1:].lstrip(), False
                 try:
                     item, end = parser.raw_decode(buffer)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as exc:
                     if len(buffer) > 16 * 1024 * 1024:
-                        raise GatewayError("artifact_corrupt", "Manifest entry exceeds budget")
+                        raise GatewayError("artifact_corrupt", "Manifest entry exceeds budget") from exc
                     break
                 if not isinstance(item, dict):
                     raise GatewayError("artifact_corrupt", "Invalid manifest entry")
@@ -77,10 +78,14 @@ def _pointer(path, root):
     if len(raw) > 16384:
         raise GatewayError("artifact_corrupt", "Manifest pointer exceeds budget")
     value = json.loads(raw)
-    if (not re.fullmatch("[0-9a-f]{64}", value.get("hash", ""))
-            or not re.fullmatch("[0-9a-f]{64}", value.get("scope_key", ""))
-            or not isinstance(value.get("generation"), str) or len(value["generation"]) > 36
-            or type(value.get("bytes")) is not int or not 0 <= value["bytes"] <= 64 * 1024 * 1024):
+    if (
+        not re.fullmatch("[0-9a-f]{64}", value.get("hash", ""))
+        or not re.fullmatch("[0-9a-f]{64}", value.get("scope_key", ""))
+        or not isinstance(value.get("generation"), str)
+        or len(value["generation"]) > 36
+        or type(value.get("bytes")) is not int
+        or not 0 <= value["bytes"] <= 64 * 1024 * 1024
+    ):
         raise GatewayError("artifact_corrupt", "Invalid manifest pointer")
     return value
 
@@ -95,7 +100,10 @@ async def recover_one(state, path):
     retire = min(created, now()) + timedelta(hours=24)
     count = 0
     async for metadata, entries in manifest_batches(artifacts, ref):
-        if (metadata.get("generation"), metadata.get("scope_key")) != (pointer["generation"], pointer["scope_key"]):
+        if (metadata.get("generation"), metadata.get("scope_key")) != (
+            pointer["generation"],
+            pointer["scope_key"],
+        ):
             raise GatewayError("artifact_corrupt", "Manifest metadata disagrees with pointer")
         count += len(entries)
         if count > 100000:
@@ -103,29 +111,55 @@ async def recover_one(state, path):
         values = {}
         for item in entries:
             identity, size = item.get("hash"), item.get("bytes")
-            if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{64}", identity) or type(size) is not int or size < 0:
+            if (
+                not isinstance(identity, str)
+                or not re.fullmatch("[0-9a-f]{64}", identity)
+                or type(size) is not int
+                or size < 0
+            ):
                 raise GatewayError("artifact_corrupt", "Invalid manifest object reference")
             if identity in values and values[identity] != size:
                 raise GatewayError("artifact_corrupt", "Conflicting manifest object size")
             values[identity] = size
         async with state.db.derived.locked() as session:
-            objects = [{"id": identity, "size_bytes": size, "sha256": identity} for identity, size in values.items()]
+            objects = [
+                {"id": identity, "size_bytes": size, "sha256": identity} for identity, size in values.items()
+            ]
             if await session.get(ArtifactObject, ref.id) is None:
                 session.add(ArtifactObject(id=ref.id, size_bytes=ref.size_bytes, sha256=ref.id))
                 await session.flush()
             if await session.get(CatalogManifest, pointer["generation"]) is None:
-                session.add(CatalogManifest(id=pointer["generation"], scope_key=pointer["scope_key"],
-                    artifact_id=ref.id, artifact_bytes=ref.size_bytes, current=False,
-                    created_at=created, retire_after=retire))
+                session.add(
+                    CatalogManifest(
+                        id=pointer["generation"],
+                        scope_key=pointer["scope_key"],
+                        artifact_id=ref.id,
+                        artifact_bytes=ref.size_bytes,
+                        current=False,
+                        created_at=created,
+                        retire_after=retire,
+                    )
+                )
                 await session.flush()
             if objects:
-                previous = dict((await session.execute(select(ArtifactObject.id, ArtifactObject.size_bytes).where(
-                    ArtifactObject.id.in_(values)))).all())
-                if any(previous[identity] != size for identity, size in values.items() if identity in previous):
+                previous = dict(
+                    (
+                        await session.execute(
+                            select(ArtifactObject.id, ArtifactObject.size_bytes).where(
+                                ArtifactObject.id.in_(values)
+                            )
+                        )
+                    ).all()
+                )
+                if any(
+                    previous[identity] != size for identity, size in values.items() if identity in previous
+                ):
                     raise GatewayError("artifact_corrupt", "Manifest object size changed")
                 await session.execute(insert(ArtifactObject).on_conflict_do_nothing(), objects)
-                await session.execute(insert(CatalogObjectRef).on_conflict_do_nothing(),
-                    [{"manifest_id": pointer["generation"], "artifact_id": identity} for identity in values])
+                await session.execute(
+                    insert(CatalogObjectRef).on_conflict_do_nothing(),
+                    [{"manifest_id": pointer["generation"], "artifact_id": identity} for identity in values],
+                )
 
 
 async def recover_cache_inventory(state, *, limit=250):
@@ -151,5 +185,6 @@ async def recover_cache_inventory(state, *, limit=250):
         if len(paths) < min(limit, 10):
             await asyncio.to_thread(inventory.finish_roots, "cache")
             state._manifest_inventory_cursor = None
-    return (await asyncio.to_thread(inventory.ready, "cache")
-            and await asyncio.to_thread(inventory.roots_ready, "cache"))
+    return await asyncio.to_thread(inventory.ready, "cache") and await asyncio.to_thread(
+        inventory.roots_ready, "cache"
+    )

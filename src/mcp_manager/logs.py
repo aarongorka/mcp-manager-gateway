@@ -1,7 +1,9 @@
 """Daily JSONL is authoritative; SQLite is a disposable query projection."""
+
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import hashlib
 import json
@@ -14,6 +16,7 @@ import uuid
 from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from .catalog import SECRET_KEYS
@@ -24,7 +27,7 @@ from .runtime import GatewayError
 from .storage_async import join_task, run_blocking
 
 
-def redact(value, parent=""):
+def redact(value, parent="") -> Any:
     if isinstance(value, dict):
         return {
             key: "[REDACTED]"
@@ -38,9 +41,20 @@ def redact(value, parent=""):
 
 
 LOG_SUMMARY_FIELDS = {
-    "id", "event_id", "timestamp", "user_id", "username", "token_id",
-    "token_name", "mcp_id", "mcp_name", "tool_name", "status", "source",
-    "duration_ms", "_worker_id",
+    "id",
+    "event_id",
+    "timestamp",
+    "user_id",
+    "username",
+    "token_id",
+    "token_name",
+    "mcp_id",
+    "mcp_name",
+    "tool_name",
+    "status",
+    "source",
+    "duration_ms",
+    "_worker_id",
 }
 
 
@@ -64,6 +78,7 @@ def log_summary_and_ref(event, max_preview_bytes=65536):
 class LogStore:
     def __init__(self, data_dir: Path, timezone_name="Asia/Shanghai"):
         from .storage_runtime import warn_sqlite_runtime
+
         warn_sqlite_runtime()
         self.root = Path(data_dir) / "logs"
         self.root.mkdir(parents=True, exist_ok=True)
@@ -74,15 +89,18 @@ class LogStore:
         index_path = prepare_index_path(data_dir)
         self.sources = LogSources(self.root, data_dir)
         from .storage_gate import StorageGate
+
         self.gate = StorageGate(data_dir)
         self.timezone = ZoneInfo(timezone_name)
         self.lock = threading.RLock()
         from filelock import FileLock
+
         self.cleanup_lock = FileLock(str(Path(data_dir) / "locks/calls-cleanup.lock"), timeout=10)
         self._recovering = True
         self.capacity = asyncio.Semaphore(256)
         self.export_capacity = asyncio.Semaphore(4)
         from .log_projection_ids import DeletedIds
+
         self.deleted = DeletedIds(self)
         self._deletion_offsets = {}
         self._stats_epoch = 0
@@ -95,7 +113,11 @@ class LogStore:
         try:
             with self.cleanup_lock:
                 self.conn.row_factory = sqlite3.Row
-                self.conn.create_function("local_day", 1, lambda stamp: datetime.fromisoformat(stamp).astimezone(self.timezone).date().isoformat())
+                self.conn.create_function(
+                    "local_day",
+                    1,
+                    lambda stamp: datetime.fromisoformat(stamp).astimezone(self.timezone).date().isoformat(),
+                )
                 self.conn.execute("PRAGMA foreign_keys=ON")
                 self.conn.execute("PRAGMA busy_timeout=5000")
                 self.conn.execute("PRAGMA journal_mode=WAL")
@@ -104,6 +126,7 @@ class LogStore:
                     requires_rebuild = migrate_call_index(self.conn)
                     self._refresh_deleted()
                 from .log_epoch import LogEpoch
+
                 self.epochs = LogEpoch(self.calls_root, self.sources.lock)
                 self.conn.create_function("call_epoch_birth", 1, LogEpoch.birth, deterministic=True)
                 # Pending physical deletions are completed before offsets can be served.
@@ -111,13 +134,20 @@ class LogStore:
                     with self.lock, self.gate.operation(), self.sources.lock:
                         self._rewrite_deleted(self.deleted)
                 self._rebuild(full=requires_rebuild)
-                if self.epochs.created and self.conn.execute(
-                        "SELECT 1 FROM calls WHERE call_epoch_birth(id) IS NOT NULL LIMIT 1").fetchone():
-                    raise RuntimeError("Missing call epoch metadata for existing calls; restore it before writing")
+                if (
+                    self.epochs.created
+                    and self.conn.execute(
+                        "SELECT 1 FROM calls WHERE call_epoch_birth(id) IS NOT NULL LIMIT 1"
+                    ).fetchone()
+                ):
+                    raise RuntimeError(
+                        "Missing call epoch metadata for existing calls; restore it before writing"
+                    )
                 self._release_deleted_payloads()
                 self._compact_deletions(cold_start=True)
                 self._recovering = False
                 from .storage_admission import StorageAdmission
+
                 self.admission = StorageAdmission(data_dir, gate=self.gate)
                 from .audit_store import AuditStore
 
@@ -132,15 +162,16 @@ class LogStore:
 
     def _refresh_deleted(self):
         """Consume durable deletion decisions before every writer mutates a source."""
-        paths = [*(self.root / "deletions").glob("*.jsonl"),
-                 *self.tombstones.glob("*.jsonl")]
+        paths = [*(self.root / "deletions").glob("*.jsonl"), *self.tombstones.glob("*.jsonl")]
         live = set(paths)
         for missing in self._deletion_offsets.keys() - live:
             del self._deletion_offsets[missing]
         for path in paths:
             stat = path.stat()
-            saved = self.conn.execute("SELECT inode,offset FROM call_deletion_sources WHERE path=?",
-                                      [path.relative_to(self.root).as_posix()]).fetchone()
+            saved = self.conn.execute(
+                "SELECT inode,offset FROM call_deletion_sources WHERE path=?",
+                [path.relative_to(self.root).as_posix()],
+            ).fetchone()
             inode, offset = tuple(saved) if saved else (None, 0)
             if inode != str(stat.st_ino) or offset > stat.st_size:
                 offset = 0
@@ -149,13 +180,13 @@ class LogStore:
                 while raw := stream.readline():
                     if not raw.endswith(b"\n"):
                         break
-                    try:
+                    with contextlib.suppress(ValueError, KeyError, TypeError):
                         self.deleted.update(json.loads(raw)["ids"])
-                    except (ValueError, KeyError, TypeError):
-                        pass
                     offset = stream.tell()
-            self.conn.execute("INSERT OR REPLACE INTO call_deletion_sources VALUES(?,?,?)",
-                              [path.relative_to(self.root).as_posix(), str(stat.st_ino), offset])
+            self.conn.execute(
+                "INSERT OR REPLACE INTO call_deletion_sources VALUES(?,?,?)",
+                [path.relative_to(self.root).as_posix(), str(stat.st_ino), offset],
+            )
 
     async def append(self, event):
         async with self.capacity:
@@ -193,14 +224,19 @@ class LogStore:
                 # Only its original live owner can complete that existing row.
                 running = self.conn.execute(
                     "SELECT calls.status,worker_id FROM calls JOIN call_owners ON call_id=calls.id WHERE calls.id=?",
-                    [event["id"]]).fetchone()
-                if not running or running["status"] != "running" or running["worker_id"] != self.sources.worker_id:
+                    [event["id"]],
+                ).fetchone()
+                if (
+                    not running
+                    or running["status"] != "running"
+                    or running["worker_id"] != self.sources.worker_id
+                ):
                     return event["id"]
             separated = log_summary_and_ref(event)
             if separated["payload"] is not None:
                 payload_raw = json.dumps(
-                    separated["payload"], ensure_ascii=False, default=str,
-                    separators=(",", ":")).encode("utf-8")
+                    separated["payload"], ensure_ascii=False, default=str, separators=(",", ":")
+                ).encode("utf-8")
                 payload_ref = self._write_payload(payload_raw)
                 event = separated["summary"] | {"_payload_ref": payload_ref}
             raw = (json.dumps(event, ensure_ascii=False, default=str) + "\n").encode("utf-8")
@@ -223,8 +259,7 @@ class LogStore:
             name = self.sources.name(path)
             self._index(event, path, offset, len(raw), _source_name=name)
             self._set_offset(name, offset + len(raw))
-            self.conn.execute("INSERT OR REPLACE INTO call_source_versions VALUES(?,?)",
-                              [name, generation])
+            self.conn.execute("INSERT OR REPLACE INTO call_source_versions VALUES(?,?)", [name, generation])
             self.conn.commit()
             self._invalidate_stats()
         return event["id"]
@@ -280,20 +315,43 @@ class LogStore:
         if event["id"] in self.deleted:
             return False
         source_name = _source_name if _source_name is not None else self.sources.name(path)
-        fields = ("timestamp", "user_id", "username", "token_id", "token_name", "mcp_id",
-                  "mcp_name", "tool_name", "status", "source", "duration_ms")
-        self.conn.execute("INSERT OR REPLACE INTO calls VALUES(" + ",".join("?" * 15) + ")",
-                          [event["id"], source_name, offset, size] + [
-                              self.normalize_time(event["timestamp"], default_timezone=UTC)
-                              if f == "timestamp" else event.get(f) for f in fields])
+        fields = (
+            "timestamp",
+            "user_id",
+            "username",
+            "token_id",
+            "token_name",
+            "mcp_id",
+            "mcp_name",
+            "tool_name",
+            "status",
+            "source",
+            "duration_ms",
+        )
+        self.conn.execute(
+            "INSERT OR REPLACE INTO calls VALUES(" + ",".join("?" * 15) + ")",
+            [event["id"], source_name, offset, size]
+            + [
+                self.normalize_time(event["timestamp"], default_timezone=UTC)
+                if f == "timestamp"
+                else event.get(f)
+                for f in fields
+            ],
+        )
         self.conn.execute("INSERT OR IGNORE INTO call_event_sources VALUES(?,?)", [event["id"], source_name])
         payload = event.get("_payload_ref")
         if isinstance(payload, dict):
             self.conn.execute(
                 "INSERT OR REPLACE INTO call_payload_roots(path,offset,artifact_id,payload_path,size,log_id) VALUES(?,?,?,?,?,?)",
-                [source_name, offset, payload["id"],
-                 self._payload_reference_path(payload["id"] + ".json").relative_to(self.root).as_posix(),
-                 payload["size"], event["id"]])
+                [
+                    source_name,
+                    offset,
+                    payload["id"],
+                    self._payload_reference_path(payload["id"] + ".json").relative_to(self.root).as_posix(),
+                    payload["size"],
+                    event["id"],
+                ],
+            )
             self.conn.execute(
                 "INSERT OR REPLACE INTO payloads(log_id,artifact_id,path,size) VALUES(?,?,?,?)",
                 [
@@ -305,8 +363,10 @@ class LogStore:
             )
         else:
             self.conn.execute("DELETE FROM payloads WHERE log_id=?", [event["id"]])
-        self.conn.execute("INSERT OR REPLACE INTO call_owners(call_id,worker_id) VALUES(?,?)",
-                          [event["id"], event.get("_worker_id")])
+        self.conn.execute(
+            "INSERT OR REPLACE INTO call_owners(call_id,worker_id) VALUES(?,?)",
+            [event["id"], event.get("_worker_id")],
+        )
         return True
 
     def _set_offset(self, path, offset):
@@ -331,10 +391,12 @@ class LogStore:
             partial = paths is not None
             paths = self.sources.paths() if paths is None else paths
             names = {self.sources.name(path) for path in paths if path.exists()}
-            indexed_names = {
-                row[0] for row in self.conn.execute("SELECT path FROM index_offsets")
-            }
-            removed = (indexed_names & {self.sources.name(path) for path in paths}) - names if partial else indexed_names - names
+            indexed_names = {row[0] for row in self.conn.execute("SELECT path FROM index_offsets")}
+            removed = (
+                (indexed_names & {self.sources.name(path) for path in paths}) - names
+                if partial
+                else indexed_names - names
+            )
             for name in removed:
                 self.conn.execute("DELETE FROM calls WHERE path=?", [name])
                 self.conn.execute("DELETE FROM index_offsets WHERE path=?", [name])
@@ -349,7 +411,8 @@ class LogStore:
                 name = self.sources.name(path)
                 generation = self.sources.generation(path)
                 saved = self.conn.execute(
-                    "SELECT offset,generation FROM index_offsets LEFT JOIN call_source_versions USING(path) WHERE path=?", [name]
+                    "SELECT offset,generation FROM index_offsets LEFT JOIN call_source_versions USING(path) WHERE path=?",
+                    [name],
                 ).fetchone()
                 start = saved["offset"] if saved else 0
                 size = path.stat().st_size
@@ -382,10 +445,13 @@ class LogStore:
                         # fail rather than silently skipping acknowledged events.
                         self._index(event, path, offset, len(raw), source_generation=generation)
                 self._set_offset(name, committed)
-                self.conn.execute("INSERT OR REPLACE INTO call_source_versions VALUES(?,?)", [name, generation])
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO call_source_versions VALUES(?,?)", [name, generation]
+                )
             running = self.conn.execute(
                 "SELECT calls.id,call_owners.worker_id FROM calls LEFT JOIN call_owners ON calls.id=call_owners.call_id "
-                "WHERE calls.status='running'").fetchall()
+                "WHERE calls.status='running'"
+            ).fetchall()
             for item in running:
                 if not self.sources.owner_alive(item["worker_id"]):
                     self.conn.execute("UPDATE calls SET status='outcome_unknown' WHERE id=?", [item["id"]])
@@ -420,8 +486,10 @@ class LogStore:
             sql.append("LOWER(COALESCE(username,'')) LIKE LOWER(?) ESCAPE '\\'")
             values.append("%" + username + "%")
         if filters.get("q"):
-            sql.append("(COALESCE(username,'') || ' ' || COALESCE(token_name,'') || ' ' || "
-                       "COALESCE(mcp_name,'') || ' ' || COALESCE(tool_name,'') LIKE ?)")
+            sql.append(
+                "(COALESCE(username,'') || ' ' || COALESCE(token_name,'') || ' ' || "
+                "COALESCE(mcp_name,'') || ' ' || COALESCE(tool_name,'') LIKE ?)"
+            )
             values.append("%" + filters["q"] + "%")
         for key, op in (("from_time", ">="), ("to_time", "<=")):
             if filters.get(key):
@@ -439,9 +507,10 @@ class LogStore:
             total = self.conn.execute("SELECT count(*) FROM calls" + where, values).fetchone()[0]
             pages = max(1, math.ceil(total / page_size))
             page = max(1, min(int(page), pages))
-            rows = self.conn.execute("SELECT * FROM calls" + where +
-                " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
-                values + [page_size, (page - 1) * page_size]).fetchall()
+            rows = self.conn.execute(
+                "SELECT * FROM calls" + where + " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
+                values + [page_size, (page - 1) * page_size],
+            ).fetchall()
             items = [
                 {key: value for key, value in dict(row).items() if key not in ("path", "offset", "size")}
                 for row in rows
@@ -467,7 +536,8 @@ class LogStore:
                 "size": payload["size"] if payload else row["size"],
                 "artifact_id": payload["artifact_id"] if payload else None,
                 "user_id": row["user_id"],
-                "source_path": row["path"], "source_offset": row["offset"],
+                "source_path": row["path"],
+                "source_offset": row["offset"],
                 "source_size": row["size"],
                 "source_generation": self.sources.generation(self.root / row["path"]),
             }
@@ -476,9 +546,11 @@ class LogStore:
         reference = await self.reference(id, user_id=user_id)
         if not reference:
             return None
+
         def read():
             with self._open_reference(reference) as source:
                 return source.read(min(reference["size"], max_bytes))
+
         raw = await run_blocking(read)
         truncated = reference["size"] > max_bytes
         return {
@@ -492,9 +564,18 @@ class LogStore:
         # its inode alive; Windows defers replacement while this handle is open.
         with self.lock, self.gate.operation(), self.sources.lock:
             current = self._reference(reference["id"], reference["user_id"])
-            fields = ("source_path", "source_offset", "source_size", "source_generation", "artifact_id", "size")
+            fields = (
+                "source_path",
+                "source_offset",
+                "source_size",
+                "source_generation",
+                "artifact_id",
+                "size",
+            )
             if current is None or any(current[key] != reference[key] for key in fields):
-                raise GatewayError("log_reference_changed", "Log source changed; retry this read-only download")
+                raise GatewayError(
+                    "log_reference_changed", "Log source changed; retry this read-only download"
+                )
             source = current["path"].open("rb")
         try:
             if current["artifact_id"]:
@@ -502,13 +583,19 @@ class LogStore:
                 while raw := source.read(65536):
                     digest.update(raw)
                 legacy = current["path"].parent == self.root / "payloads"
-                if source.tell() != current["size"] or not legacy and digest.hexdigest() != current["artifact_id"]:
+                if (
+                    source.tell() != current["size"]
+                    or not legacy
+                    and digest.hexdigest() != current["artifact_id"]
+                ):
                     raise GatewayError("log_payload_corrupt", "Log payload integrity verification failed")
             else:
                 source.seek(current["offset"])
                 event = json.loads(source.read(current["size"]))
                 if event.get("id") != current["id"] or event.get("user_id") != current["user_id"]:
-                    raise GatewayError("log_reference_changed", "Log source changed; retry this read-only download")
+                    raise GatewayError(
+                        "log_reference_changed", "Log source changed; retry this read-only download"
+                    )
             source.seek(current["offset"])
             return source
         except BaseException:
@@ -569,8 +656,12 @@ class LogStore:
             where += (" AND " if where else " WHERE ") + "(timestamp < ? OR (timestamp = ? AND id < ?))"
             values += [cursor[0], cursor[0], cursor[1]]
         with self.lock, self.gate.operation(), self.sources.lock:
-            rows = self.conn.execute("SELECT id,user_id,timestamp,status FROM calls" + where +
-                " ORDER BY timestamp DESC, id DESC LIMIT ?", values + [limit]).fetchall()
+            rows = self.conn.execute(
+                "SELECT id,user_id,timestamp,status FROM calls"
+                + where
+                + " ORDER BY timestamp DESC, id DESC LIMIT ?",
+                values + [limit],
+            ).fetchall()
             references = [(row, self._reference(row["id"], row["user_id"])) for row in rows]
         result = []
         for row, reference in references:
@@ -595,7 +686,9 @@ class LogStore:
             where, args = self._where(filters)
             if ids is not None:
                 self.conn.execute("DELETE FROM call_delete_requests")
-                self.conn.executemany("INSERT OR IGNORE INTO call_delete_requests VALUES(?)", ((id,) for id in ids))
+                self.conn.executemany(
+                    "INSERT OR IGNORE INTO call_delete_requests VALUES(?)", ((id,) for id in ids)
+                )
                 where += (" AND " if where else " WHERE ") + "id IN (SELECT id FROM call_delete_requests)"
             count = self.conn.execute("SELECT count(*) FROM calls" + where, args).fetchone()[0]
             if not count:
@@ -606,17 +699,24 @@ class LogStore:
                 self.conn.commit()
                 return 0
             from .storage_policy import normalize_storage_policy
-            policy = normalize_storage_policy(json.loads(self.conn.execute(
-                "SELECT data FROM storage_policy_snapshot WHERE id=1").fetchone()[0]))
+
+            policy = normalize_storage_policy(
+                json.loads(
+                    self.conn.execute("SELECT data FROM storage_policy_snapshot WHERE id=1").fetchone()[0]
+                )
+            )
             legacy_where = where + (" AND " if where else " WHERE ") + "call_epoch_birth(id) IS NULL"
             legacy = self.conn.execute("SELECT count(*) FROM calls" + legacy_where, args).fetchone()[0]
             existing = self.conn.execute(
-                "SELECT count(*) FROM call_deletions WHERE call_epoch_birth(id) IS NULL").fetchone()[0]
+                "SELECT count(*) FROM call_deletions WHERE call_epoch_birth(id) IS NULL"
+            ).fetchone()[0]
             if legacy + existing > policy["legacy_call_tombstones"]:
                 self.conn.execute("DELETE FROM call_delete_requests")
                 self.conn.commit()
-                raise GatewayError("legacy_tombstone_capacity",
-                    "Legacy deletion fence budget reached; restart all workers to retire old callbacks, or increase its explicit budget")
+                raise GatewayError(
+                    "legacy_tombstone_capacity",
+                    "Legacy deletion fence budget reached; restart all workers to retire old callbacks, or increase its explicit budget",
+                )
             journal = self.tombstones / (uuid.uuid4().hex + ".jsonl")
             temporary = journal.with_suffix(".tmp")
             try:
@@ -637,7 +737,9 @@ class LogStore:
                 WHERE log_id IN (SELECT id FROM call_deletions)""")
             self.conn.execute("DELETE FROM call_delete_requests")
             for table, column in (("calls", "id"), ("call_owners", "call_id"), ("payloads", "log_id")):
-                self.conn.execute("DELETE FROM " + table + " WHERE " + column + " IN (SELECT id FROM call_deletions)")
+                self.conn.execute(
+                    "DELETE FROM " + table + " WHERE " + column + " IN (SELECT id FROM call_deletions)"
+                )
             self.conn.commit()
             self._invalidate_stats()
         # Durable decisions are visible to every writer before the long copy.
@@ -651,31 +753,44 @@ class LogStore:
     def _release_deleted_payloads(self):
         previous = ""
         while batch := self.conn.execute(
-                "SELECT artifact_id,path FROM call_delete_payload_candidates WHERE artifact_id>? ORDER BY artifact_id LIMIT 250",
-                [previous]).fetchall():
+            "SELECT artifact_id,path FROM call_delete_payload_candidates WHERE artifact_id>? ORDER BY artifact_id LIMIT 250",
+            [previous],
+        ).fetchall():
             previous = batch[-1]["artifact_id"]
             for payload in batch:
-                if not self.conn.execute("SELECT 1 FROM call_payload_roots WHERE artifact_id=? LIMIT 1",
-                                         [payload["artifact_id"]]).fetchone():
+                if not self.conn.execute(
+                    "SELECT 1 FROM call_payload_roots WHERE artifact_id=? LIMIT 1", [payload["artifact_id"]]
+                ).fetchone():
                     self._payload_reference_path(payload["path"]).unlink(missing_ok=True)
-                self.conn.execute("DELETE FROM call_delete_payload_candidates WHERE artifact_id=?", [payload["artifact_id"]])
+                self.conn.execute(
+                    "DELETE FROM call_delete_payload_candidates WHERE artifact_id=?", [payload["artifact_id"]]
+                )
             self.conn.commit()
 
     def _rewrite_deleted(self, selected):
         if self._recovering:
             return self._rewrite_deleted_recovery(selected)
         from .call_rewrite import CallRewriter
+
         with self.lock, self.sources.lock:
-            names = [row[0] for row in self.conn.execute(
-                "SELECT DISTINCT path FROM call_event_sources WHERE id IN (SELECT id FROM call_deletions) ORDER BY path")]
+            names = [
+                row[0]
+                for row in self.conn.execute(
+                    "SELECT DISTINCT path FROM call_event_sources WHERE id IN (SELECT id FROM call_deletions) ORDER BY path"
+                )
+            ]
         rewriter = CallRewriter(self)
         for name in names:
             rewriter.rewrite(self.root / name)
         return [self.root / name for name in names]
 
     def _rewrite_deleted_recovery(self, selected):
-        names = [row[0] for row in self.conn.execute(
-            "SELECT DISTINCT path FROM call_event_sources WHERE id IN (SELECT id FROM call_deletions) ORDER BY path")]
+        names = [
+            row[0]
+            for row in self.conn.execute(
+                "SELECT DISTINCT path FROM call_event_sources WHERE id IN (SELECT id FROM call_deletions) ORDER BY path"
+            )
+        ]
         # A lost projection has no trustworthy source-to-ID map yet. Recovery
         # must inspect durable sources before it can retire deletion decisions.
         paths = [self.root / name for name in names] if names else self.sources.paths()
@@ -732,8 +847,10 @@ class LogStore:
             self.conn.execute("DELETE FROM call_deletion_sources")
             if count:
                 stat = journal.stat()
-                self.conn.execute("INSERT INTO call_deletion_sources VALUES(?,?,?)",
-                                  [journal.relative_to(self.root).as_posix(), str(stat.st_ino), stat.st_size])
+                self.conn.execute(
+                    "INSERT INTO call_deletion_sources VALUES(?,?,?)",
+                    [journal.relative_to(self.root).as_posix(), str(stat.st_ino), stat.st_size],
+                )
             self.conn.commit()
         finally:
             temporary.unlink(missing_ok=True)
@@ -748,8 +865,7 @@ class LogStore:
             for path in self.sources.workers.glob("*.lock"):
                 if path.stem != self.sources.worker_id and self.sources.owner_alive(path.stem):
                     return 0
-            paths = [*(self.root / "deletions").glob("????-??-??.jsonl"),
-                     *self.tombstones.glob("*.jsonl")]
+            paths = [*(self.root / "deletions").glob("????-??-??.jsonl"), *self.tombstones.glob("*.jsonl")]
             for path in paths:
                 path.unlink()
             self.deleted.clear()
@@ -772,16 +888,24 @@ class LogStore:
             where, args = self._where({"user_id": user_id, "token_id": token_id, "source": "gateway"})
             rows = self.conn.execute("SELECT status,count(*) n FROM calls" + where + " GROUP BY status", args)
             counts = {r["status"]: r["n"] for r in rows}
-            daily = [dict(r) for r in self.conn.execute(
-                "SELECT local_day(timestamp) day,count(*) calls,"
-                "sum(CASE WHEN status='success' THEN 1 ELSE 0 END) success "
-                "FROM calls" + where + " GROUP BY day ORDER BY day DESC LIMIT 30", args)]
-            result = {"calls": sum(v for k, v in counts.items() if k != "running"),
-                      "success": counts.get("success", 0),
-                      "failed": sum(counts.get(k, 0) for k in ("tool_error", "gateway_error", "auth_rejected")),
-                      "unknown": counts.get("outcome_unknown", 0),
-                      "cancelled": counts.get("cancelled", 0), "by_status": counts,
-                      "daily": list(reversed(daily))}
+            daily = [
+                dict(r)
+                for r in self.conn.execute(
+                    "SELECT local_day(timestamp) day,count(*) calls,"
+                    "sum(CASE WHEN status='success' THEN 1 ELSE 0 END) success "
+                    "FROM calls" + where + " GROUP BY day ORDER BY day DESC LIMIT 30",
+                    args,
+                )
+            ]
+            result = {
+                "calls": sum(v for k, v in counts.items() if k != "running"),
+                "success": counts.get("success", 0),
+                "failed": sum(counts.get(k, 0) for k in ("tool_error", "gateway_error", "auth_rejected")),
+                "unknown": counts.get("outcome_unknown", 0),
+                "cancelled": counts.get("cancelled", 0),
+                "by_status": counts,
+                "daily": list(reversed(daily)),
+            }
             self._stats_cache[cache_key] = (current + 10.0, version, result)
             self._stats_cache.move_to_end(cache_key)
             while len(self._stats_cache) > 512:
@@ -796,10 +920,16 @@ class LogStore:
                 rows = self.conn.execute(
                     "SELECT token_id,count(*) call_count,sum(status='success') success_count,"
                     "sum(status IN ('tool_error','gateway_error','auth_rejected')) failed_count FROM calls "
-                    "WHERE source='gateway' AND status!='running' AND token_id IN (" +
-                    ",".join("?" for _ in ids) + ") GROUP BY token_id", ids)
-                return {row["token_id"]: {k: row[k] for k in ("call_count", "success_count", "failed_count")}
-                        for row in rows}
+                    "WHERE source='gateway' AND status!='running' AND token_id IN ("
+                    + ",".join("?" for _ in ids)
+                    + ") GROUP BY token_id",
+                    ids,
+                )
+                return {
+                    row["token_id"]: {k: row[k] for k in ("call_count", "success_count", "failed_count")}
+                    for row in rows
+                }
+
         return await run_blocking(query)
 
     async def audit(self, action, user_id, details, **context):
@@ -809,8 +939,9 @@ class LogStore:
         await run_blocking(self.audits.close)
         await run_blocking(self.admission.close)
         with self.lock, self.gate.operation(), self.sources.lock:
-            if getattr(self, "_orphan_cursor", None) is not None:
-                self._orphan_cursor.close()
+            orphan_cursor = getattr(self, "_orphan_cursor", None)
+            if orphan_cursor is not None:
+                orphan_cursor.close()
                 self._orphan_cursor = None
             self.conn.close()
             self.sources.close()

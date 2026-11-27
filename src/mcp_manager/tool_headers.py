@@ -1,13 +1,15 @@
 """Per-call schema handoff to HTTP transports; SDK owns protocol header encoding."""
+
 import json
 from contextvars import ContextVar
+from typing import Any
 
 from mcp.shared.inbound import find_invalid_x_mcp_header, mcp_param_headers, x_mcp_header_map
 
 from .runtime import GatewayError
 
 # A mutable holder lets the dispatch authorizer replace a schema after startup.
-tool_context = ContextVar("mmg_tool_context", default=None)
+tool_context: ContextVar[dict[str, Any] | None] = ContextVar("mmg_tool_context", default=None)
 
 
 def validate_header_schema(schema):

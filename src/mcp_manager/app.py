@@ -1,8 +1,10 @@
 """FastAPI composition root and the single runtime owner."""
+
 import asyncio
 import contextlib
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import cast
 from zoneinfo import ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
@@ -53,7 +55,8 @@ async def _reap_runtime(app):
 async def batch_authorization_state(db, leases):
     """Load each unique identity once and derive every lease's current MCP scope."""
     relevant = [
-        lease for lease in leases
+        lease
+        for lease in leases
         if lease.token_id not in {"maintenance", "test", "diagnostic"}
         and lease.user_id
         and lease.user_id != "anonymous"
@@ -64,24 +67,13 @@ async def batch_authorization_state(db, leases):
     token_ids = {lease.token_id for lease in relevant if lease.token_id}
     async with db.session() as session:
         users = {
-            row.id: row
-            for row in (
-                await session.scalars(select(User).where(User.id.in_(user_ids)))
-            ).all()
+            row.id: row for row in (await session.scalars(select(User).where(User.id.in_(user_ids)))).all()
         }
         tokens = {
             row.id: row
-            for row in (
-                await session.scalars(select(ApiToken).where(ApiToken.id.in_(token_ids)))
-            ).all()
+            for row in (await session.scalars(select(ApiToken).where(ApiToken.id.in_(token_ids)))).all()
         }
-        enabled = set(
-            (
-                await session.scalars(
-                    select(McpServer.id).where(McpServer.mode != "disabled")
-                )
-            ).all()
-        )
+        enabled = set((await session.scalars(select(McpServer.id).where(McpServer.mode != "disabled"))).all())
     result = {}
     for lease in relevant:
         user = users.get(lease.user_id)
@@ -128,29 +120,35 @@ async def _clean_instances(app):
         instance.key: (
             instance.spec.credential_owner
             if instance.spec.credential_owner not in {"", "service"}
-            else instance.key[-1] if instance.spec.isolation == "user"
-            else instance.admitted_user if instance.spec.isolation == "session"
+            else instance.key[-1]
+            if instance.spec.isolation == "user"
+            else instance.admitted_user
+            if instance.spec.isolation == "session"
             and instance.admitted_user != "anonymous"
-            and not (instance.admitted_user == "system"
-                     and instance.admitted_token in {"maintenance", "test", "diagnostic"}) else None
+            and not (
+                instance.admitted_user == "system"
+                and instance.admitted_token in {"maintenance", "test", "diagnostic"}
+            )
+            else None
         )
         for instance in instances
     }
     owners = {owner for owner in ownership.values() if owner}
     async with state.db.session() as session:
-        users = {
-            row.id: row
-            for row in (
-                await session.scalars(select(User).where(User.id.in_(owners)))
-            ).all()
-        } if owners else {}
+        users = (
+            {row.id: row for row in (await session.scalars(select(User).where(User.id.in_(owners)))).all()}
+            if owners
+            else {}
+        )
     session_instances = [i for i in instances if i.spec.isolation == "session"]
-    authorization = await batch_authorization_state(state.db, [
-        Lease(i.generation, i.admitted_user, i.admitted_token, None, 0)
-        for i in session_instances
-    ])
-    anonymous_allowed = (await _anonymous_allowed(app)
-                         if any(i.admitted_user == "anonymous" for i in session_instances) else set())
+    authorization = await batch_authorization_state(
+        state.db, [Lease(i.generation, i.admitted_user, i.admitted_token, None, 0) for i in session_instances]
+    )
+    anonymous_allowed = (
+        await _anonymous_allowed(app)
+        if any(i.admitted_user == "anonymous" for i in session_instances)
+        else set()
+    )
     for instance in instances:
         denied_session = False
         if instance.spec.isolation == "session":
@@ -166,11 +164,9 @@ async def _clean_instances(app):
             continue
         user = users.get(owner)
         denied = (
-            not user or user.disabled
-            or (
-                user.role != "admin" and user.scope_mode != "all"
-                and instance.spec.id not in user.mcp_ids
-            )
+            not user
+            or user.disabled
+            or (user.role != "admin" and user.scope_mode != "all" and instance.spec.id not in user.mcp_ids)
         )
         if denied or denied_session:
             await state.runtime.stop_instance(instance, clear_refs=True, reason="permission_revoked")
@@ -182,13 +178,9 @@ async def _anonymous_allowed(app):
     state = app.state
     anonymous_allowed = set()
     if not await get_setting(state.db, "token_auth_enabled", True):
-        anonymous_allowed = {
-            row.id for row in await state.catalog.rows() if row.mode != "disabled"
-        }
+        anonymous_allowed = {row.id for row in await state.catalog.rows() if row.mode != "disabled"}
         if await get_setting(state.db, "anonymous_scope_mode", "selected") != "all":
-            anonymous_allowed &= set(
-                await get_setting(state.db, "anonymous_mcp_ids", [])
-            )
+            anonymous_allowed &= set(await get_setting(state.db, "anonymous_mcp_ids", []))
     return anonymous_allowed
 
 
@@ -202,7 +194,11 @@ async def _restrict_anonymous(app):
 
 async def _scheduled_refresh_target(state, target):
     """Audit one scheduled attempt without changing refresh or failure accounting."""
-    details = {"mcp_id": target["server_id"], "owner_id": target["user_id"] or "service", "trigger": "scheduled"}
+    details = {
+        "mcp_id": target["server_id"],
+        "owner_id": target["user_id"] or "service",
+        "trigger": "scheduled",
+    }
     row, outcome = None, "unknown"
     loop = asyncio.get_running_loop()
     started = loop.time()
@@ -210,8 +206,13 @@ async def _scheduled_refresh_target(state, target):
         row = await state.catalog.get(target["server_id"])
         result = await state.catalog.refresh_target(target)
         if isinstance(result, dict):
-            details.update({key: result[key] for key in
-                            ("tool_count", "resource_count", "prompt_count", "template_count") if key in result})
+            details.update(
+                {
+                    key: result[key]
+                    for key in ("tool_count", "resource_count", "prompt_count", "template_count")
+                    if key in result
+                }
+            )
         details["cache_status"] = "ready"
         outcome = "success"
         return result
@@ -220,22 +221,33 @@ async def _scheduled_refresh_target(state, target):
         raise
     except Exception as exc:
         outcome = "failure"
-        details.update(error_type=type(exc).__name__,
-                       reason_code=str(getattr(exc, "code", None) or getattr(exc, "status_code", "operation_failed")))
+        details.update(
+            error_type=type(exc).__name__,
+            reason_code=str(getattr(exc, "code", None) or getattr(exc, "status_code", "operation_failed")),
+        )
         if row is not None:
             # Cache inspection is best effort; an observer must not replace the refresh error.
             with contextlib.suppress(Exception):
                 # Refresh the owner health view from primary authority before auditing.
                 await state.catalog.index_scope(row, target["user_id"])
                 cache = state.catalog.cached(row, target["user_id"])
-                details.update(cache_status=cache["cache_status"], cache_stale=cache.get("cache_stale", False))
+                details.update(
+                    cache_status=cache["cache_status"], cache_stale=cache.get("cache_stale", False)
+                )
         raise
     finally:
         details["duration_ms"] = round((loop.time() - started) * 1000, 2)
-        await state.logs.audit("mcp.refresh", None, details,
-                               source="system", actor_type="system", target_type="mcp",
-                               target_id=target["server_id"], target_name=row.name if row is not None else None,
-                               result=outcome)
+        await state.logs.audit(
+            "mcp.refresh",
+            None,
+            details,
+            source="system",
+            actor_type="system",
+            target_type="mcp",
+            target_id=target["server_id"],
+            target_name=row.name if row is not None else None,
+            result=outcome,
+        )
 
 
 async def _scheduled_refresh(app):
@@ -329,6 +341,7 @@ async def maintenance(app):
 
 def create_app(config=None):
     config = config or Settings()
+    data_dir = cast(Path, config.data_dir)  # resolved by Settings.prepare
 
     async def stop_maintenance(task):
         task.cancel()
@@ -343,7 +356,7 @@ def create_app(config=None):
             base = await resources.enter_async_context(contextlib.AsyncExitStack())
             stores = await resources.enter_async_context(contextlib.AsyncExitStack())
             workers = await resources.enter_async_context(contextlib.AsyncExitStack())
-            lock = FileLock(str(Path(config.data_dir) / "runtime.lock"))
+            lock = FileLock(str(data_dir / "runtime.lock"))
             try:
                 lock.acquire(timeout=0)
             except Timeout:
@@ -353,8 +366,9 @@ def create_app(config=None):
             base.push_async_callback(state.db.close)
             await state.db.initialize(runtime_guard=lock)
             from .storage_governance import initialize_policy
+
             await initialize_policy(state.db)
-            state.logs = LogStore(config.data_dir)
+            state.logs = LogStore(data_dir)
             base.push_async_callback(state.logs.close)
             state.password_pool = identity.PasswordWorkPool(
                 max_workers=config.password_workers,
@@ -369,6 +383,7 @@ def create_app(config=None):
             outbound_token = _current_loader.set(lambda: load_config(state))
             base.callback(_current_loader.reset, outbound_token)
             load_transport_plugins()
+
             @asynccontextmanager
             async def outbound_connect(spec):
                 token = _current_loader.set(lambda: load_config(state))
@@ -394,7 +409,9 @@ def create_app(config=None):
             base.push_async_callback(state.runtime.close)
             state.catalog = Catalog(state.db, state.runtime, state.logs, config)
             stores.push_async_callback(state.catalog.close)
-            state.jobs = Jobs(store=JobStore(state.db, state.catalog.artifacts, signing_key=config.jwt_secret))
+            state.jobs = Jobs(
+                store=JobStore(state.db, state.catalog.artifacts, signing_key=config.jwt_secret)
+            )
             workers.push_async_callback(state.jobs.close)
             state.catalog.jobs = state.jobs
             state.credentials = CredentialStore(state.catalog)
@@ -421,6 +438,7 @@ def create_app(config=None):
             state.catalog.index.on_publish = state.catalog.on_cache_change
             state.storage = StorageMaintenance(state)
             from .storage_governance import StorageGovernance
+
             state.storage_governance = StorageGovernance(state)
             workers.push_async_callback(state.storage_governance.close)
             await state.storage_governance.refresh()
@@ -437,11 +455,15 @@ def create_app(config=None):
 
             state.logs.timezone = ZoneInfo(await get_setting(state.db, "timezone", "Asia/Shanghai"))
             state.runtime.idle_seconds = await get_setting(state.db, "idle_seconds", 86400)
-            state.runtime.connection_ttl_seconds = await get_setting(state.db, "connection_ttl_seconds", 43200)
-            bridge_settings = operations_api.normalize_bridge_settings({
-                "bridge_heartbeat_seconds": await get_setting(state.db, "bridge_heartbeat_seconds", 90),
-                "bridge_missed_heartbeats": await get_setting(state.db, "bridge_missed_heartbeats", 3),
-            })
+            state.runtime.connection_ttl_seconds = await get_setting(
+                state.db, "connection_ttl_seconds", 43200
+            )
+            bridge_settings = operations_api.normalize_bridge_settings(
+                {
+                    "bridge_heartbeat_seconds": await get_setting(state.db, "bridge_heartbeat_seconds", 90),
+                    "bridge_missed_heartbeats": await get_setting(state.db, "bridge_missed_heartbeats", 3),
+                }
+            )
             state.runtime.bridge_heartbeat_seconds = bridge_settings["bridge_heartbeat_seconds"]
             state.runtime.bridge_missed_heartbeats = bridge_settings["bridge_missed_heartbeats"]
             state.catalog.startup_failure_threshold = await get_setting(
@@ -449,13 +471,10 @@ def create_app(config=None):
             )
             if hasattr(state, "protocol"):
                 await resources.enter_async_context(state.protocol.session_manager.run())
-            eager = {
-                row.id
-                for row in await state.catalog.rows()
-                if row.mode == "eager"
-            }
-            targets = [target for target in await state.catalog.refresh_targets()
-                       if target["server_id"] in eager]
+            eager = {row.id for row in await state.catalog.rows() if row.mode == "eager"}
+            targets = [
+                target for target in await state.catalog.refresh_targets() if target["server_id"] in eager
+            ]
             if targets:
                 await state.jobs.submit("mcp.startup", targets, state.catalog.warm_target)
             task = asyncio.create_task(maintenance(app))
@@ -472,12 +491,21 @@ def create_app(config=None):
 
     @app.exception_handler(GatewayError)
     async def gateway_error(request: Request, exc):
-        busy = exc.code in {"busy", "queue_timeout", "storage_busy", "staging_capacity",
-                            "inventory_rebuilding", "wal_pressure"}
+        busy = exc.code in {
+            "busy",
+            "queue_timeout",
+            "storage_busy",
+            "staging_capacity",
+            "inventory_rebuilding",
+            "wal_pressure",
+        }
         return JSONResponse(
             {"detail": str(exc), "code": exc.code, **exc.details},
-            status_code=429 if busy else 507 if exc.code in {
-                "storage_low_space", "cache_capacity", "durable_capacity", "index_capacity"} else 502,
+            status_code=429
+            if busy
+            else 507
+            if exc.code in {"storage_low_space", "cache_capacity", "durable_capacity", "index_capacity"}
+            else 502,
             headers={"Retry-After": "1"} if busy else None,
         )
 
@@ -519,14 +547,17 @@ def create_app(config=None):
         app.include_router(router)
     try:
         from .gateway import install_gateway
+
         install_gateway(app)
     except ModuleNotFoundError as exc:
         if exc.name != "mcp_manager.gateway":
             raise
     from .cors import GatewayCORSMiddleware
+
     app.add_middleware(GatewayCORSMiddleware, root_app=app)
     app.add_middleware(AuditContextMiddleware)
     from .outbound import OutboundContextMiddleware
+
     app.add_middleware(OutboundContextMiddleware, root_app=app)
     frontend = PACKAGE_ROOT / "static"
     if frontend.exists():

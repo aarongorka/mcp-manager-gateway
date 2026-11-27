@@ -85,9 +85,12 @@ def migrate_call_index(conn):
             PRIMARY KEY(rewrite_id,old_offset))""")
         conn.execute("INSERT INTO call_schema_versions VALUES(5)")
     if version < 6:
-        conn.execute("CREATE TABLE call_deletion_sources(path TEXT PRIMARY KEY,inode TEXT NOT NULL,offset INTEGER NOT NULL)")
+        conn.execute(
+            "CREATE TABLE call_deletion_sources(path TEXT PRIMARY KEY,inode TEXT NOT NULL,offset INTEGER NOT NULL)"
+        )
         conn.execute("INSERT INTO call_schema_versions VALUES(6)")
     from .storage_admission import migrate_admission_schema
+
     migrate_admission_schema(conn)
     conn.commit()
     return version < 3

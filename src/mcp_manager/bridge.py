@@ -1,4 +1,5 @@
 """A lightweight stdio client bridge; all children remain owned by the gateway."""
+
 import asyncio
 import contextlib
 import logging
@@ -93,7 +94,9 @@ class BridgeUpstream:
     @contextlib.asynccontextmanager
     async def connection(self):
         headers = {"Authorization": "Bearer " + self.token} if self.token else {}
-        async with httpx.AsyncClient(base_url=self.base, headers=headers, timeout=30, trust_env=False) as lease_http:
+        async with httpx.AsyncClient(
+            base_url=self.base, headers=headers, timeout=30, trust_env=False
+        ) as lease_http:
             response = await lease_http.post("/gateway/v1/leases")
             response.raise_for_status()
             lease = response.json()
@@ -102,9 +105,15 @@ class BridgeUpstream:
             if lease.get("client_secret"):
                 headers["X-MCP-Manager-Client"] = lease["client_secret"]
                 lease_http.headers["X-MCP-Manager-Client"] = lease["client_secret"]
-            task = asyncio.create_task(self.heartbeat(
-                lease_http, lease_id, lease.get("heartbeat_seconds", 90), lease.get("missed_heartbeats", 3),
-                detection_enabled=lease.get("heartbeat_detection_enabled", True)))
+            task = asyncio.create_task(
+                self.heartbeat(
+                    lease_http,
+                    lease_id,
+                    lease.get("heartbeat_seconds", 90),
+                    lease.get("missed_heartbeats", 3),
+                    detection_enabled=lease.get("heartbeat_detection_enabled", True),
+                )
+            )
             try:
                 async with (
                     httpx2.AsyncClient(
@@ -191,7 +200,9 @@ class BridgeUpstream:
                                 self.stale = False
                                 client = await stack.enter_async_context(self.connection())
                             if not current.cancelled():
-                                task = asyncio.create_task(self.dispatch(client, current, method, args, kwargs))
+                                task = asyncio.create_task(
+                                    self.dispatch(client, current, method, args, kwargs)
+                                )
                                 in_flight.add(task)
                                 task.add_done_callback(in_flight.discard)
                         except Exception as exc:  # noqa: BLE001 -- reconnect on SDK boundary failures.
@@ -219,32 +230,47 @@ class BridgeUpstream:
 
 def create_bridge_server(upstream):
     async def tools(ctx, params):
-        return await upstream.request("list_tools", cursor=params.cursor if params else None, cache_mode="bypass")
+        return await upstream.request(
+            "list_tools", cursor=params.cursor if params else None, cache_mode="bypass"
+        )
 
     async def call(ctx, params):
         return await upstream.request("call_tool", params.name, params.arguments or {})
 
     async def resources(ctx, params):
-        return await upstream.request("list_resources", cursor=params.cursor if params else None, cache_mode="bypass")
+        return await upstream.request(
+            "list_resources", cursor=params.cursor if params else None, cache_mode="bypass"
+        )
 
     async def templates(ctx, params):
-        return await upstream.request("list_resource_templates", cursor=params.cursor if params else None,
-                                      cache_mode="bypass")
+        return await upstream.request(
+            "list_resource_templates", cursor=params.cursor if params else None, cache_mode="bypass"
+        )
 
     async def read(ctx, params):
         return await upstream.request("read_resource", params.uri, cache_mode="bypass")
 
     async def prompts(ctx, params):
-        return await upstream.request("list_prompts", cursor=params.cursor if params else None, cache_mode="bypass")
+        return await upstream.request(
+            "list_prompts", cursor=params.cursor if params else None, cache_mode="bypass"
+        )
 
     async def prompt(ctx, params):
         return await upstream.request("get_prompt", params.name, params.arguments or {})
 
     notifications = upstream.resource_notifications
-    server = ResourceServer(NAME, version=VERSION, on_list_tools=tools, on_call_tool=call,
-                            on_list_resources=resources, on_list_resource_templates=templates,
-                            on_read_resource=read, on_list_prompts=prompts, on_get_prompt=prompt,
-                            on_subscriptions_listen=notifications.listen)
+    server = ResourceServer(
+        NAME,
+        version=VERSION,
+        on_list_tools=tools,
+        on_call_tool=call,
+        on_list_resources=resources,
+        on_list_resource_templates=templates,
+        on_read_resource=read,
+        on_list_prompts=prompts,
+        on_get_prompt=prompt,
+        on_subscriptions_listen=notifications.listen,
+    )
     server.middleware.append(notifications.track_legacy)
     return server
 

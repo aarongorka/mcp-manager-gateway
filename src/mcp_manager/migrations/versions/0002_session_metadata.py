@@ -1,4 +1,5 @@
 """Record login origin metadata while preserving existing sessions."""
+
 import sqlalchemy as sa
 from alembic import op
 

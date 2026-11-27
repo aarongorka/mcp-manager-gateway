@@ -1,4 +1,5 @@
 """Explicit, exact prompt URI compatibility; never retry a failed resource as a prompt."""
+
 from urllib.parse import quote
 
 from .runtime import GatewayError

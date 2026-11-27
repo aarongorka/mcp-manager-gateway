@@ -1,4 +1,5 @@
 """Portable precomputed lexical retrieval for catalog generations."""
+
 import asyncio
 import hashlib
 import string
@@ -22,9 +23,7 @@ def term_hash(term: str) -> str:
 
 def index_document(generation: str, tool: dict) -> list[dict]:
     """Build bounded term-frequency rows once while a generation is staged."""
-    source = " ".join(
-        str(tool.get(key, "")) for key in ("name", "title", "description")
-    )
+    source = " ".join(str(tool.get(key, "")) for key in ("name", "title", "description"))
     source += " " + schema_text(tool.get("inputSchema", {}))
     if not source.strip():
         source = tool.get("search_text", "")
@@ -76,7 +75,8 @@ async def search_candidates(db, generations: list[str], query: str, *, limit: in
     # fetch one table page per matching frequency.
     # The scope check is residual: probing (entry, generation) for every
     # allowed generation would multiply each hit by the full directory size.
-    ranked = text(f"""
+    ranked = (
+        text(f"""
         WITH hits AS MATERIALIZED(
             SELECT entry_id,sum(frequency) AS lexical_score,count(*) AS matched_terms
             FROM catalog_terms INDEXED BY ix_catalog_term_lookup
@@ -94,19 +94,41 @@ async def search_candidates(db, generations: list[str], query: str, *, limit: in
         WHERE CAST(e.generation_id AS TEXT) IN (SELECT id FROM {ALLOWED.name}) AND e.kind='tools'
         ORDER BY h.matched_terms DESC,h.lexical_score DESC,s.slug,e.sort_key,e.name_hash
         LIMIT :candidate_limit
-    """).bindparams(candidate_limit=candidate_limit).columns(
-        entry_index=BigInteger, server_id=String, lexical_score=Integer, matched_terms=Integer,
-        server_slug=String, sort_key=String, name_hash=String).subquery()
+    """)
+        .bindparams(candidate_limit=candidate_limit)
+        .columns(
+            entry_index=BigInteger,
+            server_id=String,
+            lexical_score=Integer,
+            matched_terms=Integer,
+            server_slug=String,
+            sort_key=String,
+            name_hash=String,
+        )
+        .subquery()
+    )
     # Wide JSON/search text is fetched only for the final bounded candidate set.
     statement = (
         select(
-            CatalogEntry.id, CatalogEntry.generation_id, ranked.c.server_id,
-            CatalogEntry.original_name, CatalogEntry.gateway_name, CatalogEntry.schema_hash,
-            CatalogEntry.artifact_id, CatalogEntry.artifact_bytes,
-            CatalogEntry.summary, CatalogEntry.search_text,
-        ).join(ranked, ranked.c.entry_index == CatalogEntry.index_id)
-        .order_by(desc(ranked.c.matched_terms), desc(ranked.c.lexical_score),
-                  ranked.c.server_slug, ranked.c.sort_key, ranked.c.name_hash)
+            CatalogEntry.id,
+            CatalogEntry.generation_id,
+            ranked.c.server_id,
+            CatalogEntry.original_name,
+            CatalogEntry.gateway_name,
+            CatalogEntry.schema_hash,
+            CatalogEntry.artifact_id,
+            CatalogEntry.artifact_bytes,
+            CatalogEntry.summary,
+            CatalogEntry.search_text,
+        )
+        .join(ranked, ranked.c.entry_index == CatalogEntry.index_id)
+        .order_by(
+            desc(ranked.c.matched_terms),
+            desc(ranked.c.lexical_score),
+            ranked.c.server_slug,
+            ranked.c.sort_key,
+            ranked.c.name_hash,
+        )
     )
     async with query_generations(db, generations) as session:
         await query_hashes(session, hashes)

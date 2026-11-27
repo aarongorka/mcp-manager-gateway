@@ -1,4 +1,5 @@
 """Bounded content-addressed blobs. Callers must authorize references before reading."""
+
 import asyncio
 import hashlib
 import json
@@ -20,13 +21,24 @@ CHUNK_BYTES = 65536
 
 
 class ArtifactStore:
-    def __init__(self, data_dir, *, cache_bytes=128 * 1024 * 1024, gc_grace_seconds=3600, namespace="cache", _gate=None, _admission=None, _inventory=None):
+    def __init__(
+        self,
+        data_dir,
+        *,
+        cache_bytes=128 * 1024 * 1024,
+        gc_grace_seconds=3600,
+        namespace="cache",
+        _gate=None,
+        _admission=None,
+        _inventory=None,
+    ):
         if namespace not in {"cache", "durable"}:
             raise ValueError("Invalid artifact namespace")
         self.data_dir = Path(data_dir).resolve()
         self.namespace = namespace
         from .object_inventory import ObjectInventory
         from .storage_gate import StorageGate
+
         self.gate = _gate or StorageGate(self.data_dir)
         self._owns_gate = _gate is None
         self._owns_inventory = _inventory is None
@@ -34,6 +46,7 @@ class ArtifactStore:
             with self.gate.operation():
                 self.inventory = _inventory or ObjectInventory(self.data_dir)
             from .storage_admission import StorageAdmission
+
             self.admission = _admission or StorageAdmission(self.data_dir, gate=self.gate)
             self._owns_admission = _admission is None
             self.quota_bytes = None
@@ -61,8 +74,12 @@ class ArtifactStore:
     def _stripe(self, identity, namespace=None):
         namespace = self.namespace if namespace is None else namespace
         # 256 fixed lock files per domain; never one permanent file per object.
-        return FileLock(str(self.lock_root / (namespace + "-" + identity[:2] + ".lock")),
-                        timeout=30, thread_local=False, preserve_lock_file=True)
+        return FileLock(
+            str(self.lock_root / (namespace + "-" + identity[:2] + ".lock")),
+            timeout=30,
+            thread_local=False,
+            preserve_lock_file=True,
+        )
 
     @asynccontextmanager
     async def hold(self, refs, *, verify=True, timeout=30):
@@ -88,15 +105,19 @@ class ArtifactStore:
                     raise
                 acquired.append(guard)
             if verify:
+
                 def verify_bodies():
                     for ref in refs:
                         path = self._path(ref.id, ref.namespace)
                         try:
                             size = path.stat().st_size
                         except FileNotFoundError:
-                            raise GatewayError("artifact_missing", "Artifact body is missing; root was not committed") from None
+                            raise GatewayError(
+                                "artifact_missing", "Artifact body is missing; root was not committed"
+                            ) from None
                         if size != ref.size_bytes:
                             raise GatewayError("artifact_corrupt", "Artifact size changed before root commit")
+
                 await run_blocking(verify_bodies)
             yield
         finally:
@@ -106,14 +127,24 @@ class ArtifactStore:
     def for_namespace(self, namespace):
         if namespace == self.namespace:
             return self
-        return ArtifactStore(self.data_dir, namespace=namespace, cache_bytes=self.cache_bytes,
-                             gc_grace_seconds=self.gc_grace_seconds, _gate=self.gate, _admission=self.admission, _inventory=self.inventory)
+        return ArtifactStore(
+            self.data_dir,
+            namespace=namespace,
+            cache_bytes=self.cache_bytes,
+            gc_grace_seconds=self.gc_grace_seconds,
+            _gate=self.gate,
+            _admission=self.admission,
+            _inventory=self.inventory,
+        )
 
     @staticmethod
     def _validate(ref):
         if (
-            not isinstance(ref, ArtifactRef) or not re.fullmatch(r"[0-9a-f]{64}", ref.id)
-            or ref.sha256 != ref.id or not isinstance(ref.size_bytes, int) or ref.size_bytes < 0
+            not isinstance(ref, ArtifactRef)
+            or not re.fullmatch(r"[0-9a-f]{64}", ref.id)
+            or ref.sha256 != ref.id
+            or not isinstance(ref.size_bytes, int)
+            or ref.size_bytes < 0
             or ref.namespace not in {"cache", "durable"}
         ):
             raise ValueError("Invalid artifact reference")
@@ -187,7 +218,9 @@ class ArtifactStore:
                     # Reusing an old object refreshes its grace window until the
                     # caller commits the new database reference.
                     if target.stat().st_size != size:
-                        raise GatewayError("artifact_corrupt", "Existing object size disagrees with its identity")
+                        raise GatewayError(
+                            "artifact_corrupt", "Existing object size disagrees with its identity"
+                        )
                     os.utime(target, None)
                     self.inventory.confirm(ref)
                     published = True
@@ -197,14 +230,19 @@ class ArtifactStore:
                 os.replace(staging, target)
                 self.inventory.confirm(ref)
                 published = True
-            if os.name != "nt":
-                # Persist each new shard directory and its parent link.
-                for parent in (target.parent, target.parent.parent, self.root, self.root.parent, self.root.parent.parent):
-                    directory = os.open(parent, os.O_RDONLY)
-                    try:
-                        os.fsync(directory)
-                    finally:
-                        os.close(directory)
+            # Persist each new shard directory and its parent link.
+            for parent in (
+                target.parent,
+                target.parent.parent,
+                self.root,
+                self.root.parent,
+                self.root.parent.parent,
+            ):
+                directory = os.open(parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
             return ArtifactRef(identity, size, identity, self.namespace)
         finally:
             staging.unlink(missing_ok=True)
@@ -256,6 +294,7 @@ class ArtifactStore:
             cached = self._cache.get((ref.namespace, ref.id))
             if cached is not None:
                 self._cache.move_to_end((ref.namespace, ref.id))
+
         def read():
             raw = cached if cached is not None else self._read_raw(ref, max_bytes)
             if len(raw) != ref.size_bytes or hashlib.sha256(raw).hexdigest() != ref.sha256:
@@ -264,6 +303,7 @@ class ArtifactStore:
             if not isinstance(value, dict):
                 raise GatewayError("artifact_corrupt", "Artifact is not a JSON object")
             return value
+
         if cached is not None:
             return await run_blocking(read)
         async with self.hold([ref]):
@@ -277,7 +317,7 @@ class ArtifactStore:
             self._pins[(ref.namespace, ref.id)] += 1
             try:
                 stream = self._path(ref.id, ref.namespace).open("rb")
-                stream._artifact_guard = guard
+                stream._artifact_guard = guard  # pyright: ignore[reportAttributeAccessIssue]  # release hook read by the stream wrapper
             except BaseException:
                 self._pins[(ref.namespace, ref.id)] -= 1
                 guard.release()
@@ -333,17 +373,22 @@ class ArtifactStore:
                     continue
                 with os.scandir(bucket.path) as shards:
                     for shard in shards:
-                        if not shard.is_dir(follow_symlinks=False) or not re.fullmatch(r"[0-9a-f]{2}", shard.name):
+                        if not shard.is_dir(follow_symlinks=False) or not re.fullmatch(
+                            r"[0-9a-f]{2}", shard.name
+                        ):
                             continue
                         with os.scandir(shard.path) as entries:
                             for entry in entries:
-                                if entry.is_file(follow_symlinks=False) and re.fullmatch(r"[0-9a-f]{64}\.json", entry.name):
+                                if entry.is_file(follow_symlinks=False) and re.fullmatch(
+                                    r"[0-9a-f]{64}\.json", entry.name
+                                ):
                                     yield Path(entry.path)
 
     async def discard(self, identities, *, limit=250):
         if not isinstance(limit, int) or not 1 <= limit <= 250:
             raise ValueError("GC batch must contain 1–250 items")
         from itertools import islice
+
         bounded = list(dict.fromkeys(islice(identities, limit)))
         removed = []
         for identity in bounded:

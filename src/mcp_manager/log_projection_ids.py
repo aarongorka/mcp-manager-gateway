@@ -1,10 +1,15 @@
 """Deletion membership stays indexed instead of growing one process-wide Python set."""
+
+
 class DeletedIds:
     def __init__(self, owner):
         self.owner = owner
 
     def __contains__(self, identity):
-        return self.owner.conn.execute("SELECT 1 FROM call_deletions WHERE id=?", [identity]).fetchone() is not None
+        return (
+            self.owner.conn.execute("SELECT 1 FROM call_deletions WHERE id=?", [identity]).fetchone()
+            is not None
+        )
 
     def __bool__(self):
         return self.owner.conn.execute("SELECT 1 FROM call_deletions LIMIT 1").fetchone() is not None
@@ -16,7 +21,8 @@ class DeletedIds:
         previous = ""
         while True:
             rows = self.owner.conn.execute(
-                "SELECT id FROM call_deletions WHERE id>? ORDER BY id LIMIT 250", [previous]).fetchall()
+                "SELECT id FROM call_deletions WHERE id>? ORDER BY id LIMIT 250", [previous]
+            ).fetchall()
             if not rows:
                 return
             previous = rows[-1][0]
@@ -35,7 +41,8 @@ class DeletedIds:
     def clear(self):
         while True:
             result = self.owner.conn.execute(
-                "DELETE FROM call_deletions WHERE id IN (SELECT id FROM call_deletions LIMIT 250)")
+                "DELETE FROM call_deletions WHERE id IN (SELECT id FROM call_deletions LIMIT 250)"
+            )
             if not result.rowcount:
                 break
             self.owner.conn.commit()

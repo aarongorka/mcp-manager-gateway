@@ -1,4 +1,5 @@
 """Bounded JSON compatibility responses; never silently truncate a full contract."""
+
 import asyncio
 import json
 
@@ -21,4 +22,5 @@ async def ensure_json_budget(value, *, max_bytes=131072):
                     "Catalog JSON exceeds the response budget; use capability summary pages or a smaller page size",
                     {"max_bytes": max_bytes},
                 )
+
     await asyncio.to_thread(check)

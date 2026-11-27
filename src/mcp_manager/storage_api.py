@@ -1,4 +1,5 @@
 """Administrator-only SQLite maintenance settings and background compaction."""
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .catalog import web_authorizer
@@ -58,6 +59,7 @@ async def storage_governance(request: Request, user=ADMIN):
 @router.patch("/governance")
 async def update_governance(data: dict, request: Request, user=ADMIN):
     from .storage_policy import STORAGE_POLICY_KEY, normalize_storage_policy
+
     state = request.app.state
     async with state.db.locked() as session:
         user = await web_authorizer(request)(session)
@@ -72,7 +74,9 @@ async def update_governance(data: dict, request: Request, user=ADMIN):
     await state.storage_governance.refresh()
     changes = {key: {"old": previous[key], "new": value[key]} for key in data if previous[key] != value[key]}
     if changes:
-        await state.logs.audit("storage.settings.update", user.id, {"changes": changes}, target_type="settings")
+        await state.logs.audit(
+            "storage.settings.update", user.id, {"changes": changes}, target_type="settings"
+        )
     return await state.storage_governance.describe()
 
 
@@ -80,11 +84,14 @@ async def update_governance(data: dict, request: Request, user=ADMIN):
 async def collect_expired_storage(request: Request, user=ADMIN):
     state = request.app.state
     user = await web_authorizer(request)()
+
     async def operation(_):
         await web_authorizer(request)()
         return await state.storage_governor.run_once(
             seconds=state.storage_governance.policy["gc_cycle_milliseconds"] / 1000,
-            row_budget=state.storage_governance.policy["gc_row_budget"])
+            row_budget=state.storage_governance.policy["gc_row_budget"],
+        )
+
     return await state.jobs.submit("storage.collect", ["expired"], operation, user.id)
 
 
@@ -95,42 +102,50 @@ async def compact_database(target: str, request: Request, user=ADMIN):
     validate_target(state, target)
     user = await web_authorizer(request)()
     if state.storage.locks[target].locked():
-        raise HTTPException(409, "正在释放该数据库空间，请等待完成")
+        raise HTTPException(409, "The database space is being released. Please wait for it to finish")
+
     async def operation(_):
         # The queued operation must revalidate the administrator before writing.
         await web_authorizer(request)()
         import asyncio
+
         deadline = asyncio.get_running_loop().time() + 5
         while True:
             await web_authorizer(request)()
             result = await state.storage.run(target)
             if result.get("status") != "busy" or asyncio.get_running_loop().time() >= deadline:
                 break
-            await asyncio.sleep(.1)
+            await asyncio.sleep(0.1)
         await state.logs.audit("storage.vacuum", user.id, {"database": target, **result})
         return result
+
     return await state.jobs.submit("storage.vacuum", [target], operation, user.id)
 
 
 @router.post("/governance/query-cache/clear")
 async def clear_query_cache(request: Request, user=ADMIN):
     from .storage_manual import clear_query_caches
+
     state = request.app.state
     user = await web_authorizer(request)()
+
     async def operation(_):
         return await clear_query_caches(state, web_authorizer(request), user.id)
+
     return await state.jobs.submit("storage.query_cache.clear", ["query_cache"], operation, user.id)
 
 
 @router.get("/governance/backup")
 async def migration_backup(request: Request, user=ADMIN):
     from .storage_manual import current_backup
+
     return {"backup": await current_backup(request.app.state)}
 
 
 @router.post("/governance/backup/{identity}/delete")
 async def delete_migration_backup(identity: str, data: dict, request: Request, user=ADMIN):
     from .storage_manual import current_backup, delete_backup
+
     state = request.app.state
     user = await web_authorizer(request)()
     backup = await current_backup(state)
@@ -138,6 +153,8 @@ async def delete_migration_backup(identity: str, data: dict, request: Request, u
         raise HTTPException(422, "Confirm the exact backup identity")
     if not backup or backup["id"] != identity or not backup["ready"]:
         raise HTTPException(409, "Only a completed migration backup can be deleted")
+
     async def operation(_):
         return await delete_backup(state, identity, web_authorizer(request), user.id)
+
     return await state.jobs.submit("storage.backup.delete", [identity], operation, user.id)

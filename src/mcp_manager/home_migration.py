@@ -1,4 +1,5 @@
 """Offline, non-destructive migration from a checkout data directory."""
+
 import os
 import shutil
 import sqlite3
@@ -35,10 +36,16 @@ def initialize_home(home):
 
 def migrate_home(source, destination, source_env=None):
     source, destination = Path(source).expanduser().resolve(), Path(destination).expanduser().resolve()
-    if (source == Path(source.anchor) or source == Path.home().resolve() or not source.is_dir()
-            or source == destination or source in destination.parents or destination in source.parents):
+    if (
+        source == Path(source.anchor)
+        or source == Path.home().resolve()
+        or not source.is_dir()
+        or source == destination
+        or source in destination.parents
+        or destination in source.parents
+    ):
         raise ValueError("Use distinct, non-nested application data directories")
-    values = {}
+    values: dict[str, str | None] = {}
     if source_env:
         source_env = Path(source_env).expanduser().resolve()
         if not source_env.is_file():
@@ -50,12 +57,19 @@ def migrate_home(source, destination, source_env=None):
         fields = {"DATABASE_URL", "SECRET_KEY", "DATA_DIR", "HOST", "PORT", "PUBLIC_URL", "COOKIE_SECURE"}
         values = {(key.upper() if key.upper() in fields else key): value for key, value in values.items()}
     if not values.get("SECRET_KEY") and not (source / "secret.key").is_file():
-        raise ValueError("Source secret.key or explicit SECRET_KEY is required to preserve existing credentials")
+        raise ValueError(
+            "Source secret.key or explicit SECRET_KEY is required to preserve existing credentials"
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(source / "runtime.lock"), timeout=0), FileLock(str(destination) + ".migration.lock", timeout=0):
+    with (
+        FileLock(str(source / "runtime.lock"), timeout=0),
+        FileLock(str(destination) + ".migration.lock", timeout=0),
+    ):
         if destination.exists() and any(destination.iterdir()):
             raise ValueError("Destination must be empty; existing user data will not be overwritten")
-        staging = Path(tempfile.mkdtemp(prefix="." + destination.name + "-migration-", dir=destination.parent)).resolve()
+        staging = Path(
+            tempfile.mkdtemp(prefix="." + destination.name + "-migration-", dir=destination.parent)
+        ).resolve()
         try:
             for name in ("secret.key", "cache", "logs", "indexes", "jobs", "objects", "catalog", "backups"):
                 item = source / name
@@ -67,27 +81,38 @@ def migrate_home(source, destination, source_env=None):
                     shutil.copytree(item, staging / name)
                 else:
                     shutil.copy2(item, staging / name)
-            if values.get("SECRET_KEY"):
-                (staging / "secret.key").write_text(values["SECRET_KEY"], encoding="utf-8")
+            if secret_key := values.get("SECRET_KEY"):
+                (staging / "secret.key").write_text(secret_key, encoding="utf-8")
             database_url = values.get("DATABASE_URL") or ""
             sqlite_path = source / "mcp-manager.sqlite"
             if database_url.startswith("sqlite"):
+                assert source_env is not None  # values are only populated from source_env
                 normalized = normalize_database_url(database_url, Path(source_env).resolve().parent)
                 sqlite_path = Path(normalized.removeprefix("sqlite+aiosqlite:///"))
             if not database_url or database_url.startswith("sqlite"):
                 if not sqlite_path.is_file():
                     raise ValueError("Source SQLite database does not exist")
-                with closing(sqlite3.connect(sqlite_path)) as old, closing(sqlite3.connect(staging / "mcp-manager.sqlite")) as new:
+                with (
+                    closing(sqlite3.connect(sqlite_path)) as old,
+                    closing(sqlite3.connect(staging / "mcp-manager.sqlite")) as new,
+                ):
                     old.backup(new)
                     if new.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                         raise ValueError("SQLite integrity check failed")
                 values["DATABASE_URL"] = "sqlite://mcp-manager.sqlite"
             values["DATA_DIR"] = "."
+
             # Preserve configured secrets/settings without exposing them in the migration result.
             def quote(value):
                 return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
-            (staging / ".env").write_text(ENV_EXAMPLE + "\n" + "\n".join(
-                key + "=" + quote(value) for key, value in values.items() if value is not None) + "\n", encoding="utf-8")
+
+            (staging / ".env").write_text(
+                ENV_EXAMPLE
+                + "\n"
+                + "\n".join(key + "=" + quote(value) for key, value in values.items() if value is not None)
+                + "\n",
+                encoding="utf-8",
+            )
             (staging / "secret.key").chmod(0o600)
             (staging / ".env").chmod(0o600)
             if destination.exists():
@@ -95,8 +120,11 @@ def migrate_home(source, destination, source_env=None):
             os.replace(staging, destination)
             return {"source": str(source), "destination": str(destination), "source_preserved": True}
         finally:
-            if staging.exists() and staging.parent == destination.parent and staging.name.startswith(
-                    "." + destination.name + "-migration-"):
+            if (
+                staging.exists()
+                and staging.parent == destination.parent
+                and staging.name.startswith("." + destination.name + "-migration-")
+            ):
                 shutil.rmtree(staging)
 
 
@@ -122,13 +150,19 @@ async def reconcile_data(config, *, batch_size=250):
     proposal_count = 0
     try:
         await db.initialize(runtime_guard=lock)
-        imported = await import_legacy_catalog(db, Path("backups") / "reconcile" / uuid4().hex / "legacy-cache")
+        imported = await import_legacy_catalog(
+            db, Path("backups") / "reconcile" / uuid4().hex / "legacy-cache"
+        )
         catalog_imported = imported["imported"]
         while True:
             async with db.locked() as session:
-                rows = list((await session.scalars(
-                    select(McpProposal).where(McpProposal.public_name.is_(None)).limit(batch_size)
-                )).all())
+                rows = list(
+                    (
+                        await session.scalars(
+                            select(McpProposal).where(McpProposal.public_name.is_(None)).limit(batch_size)
+                        )
+                    ).all()
+                )
                 if not rows:
                     break
                 for row in rows:

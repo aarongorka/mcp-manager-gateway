@@ -1,4 +1,5 @@
 """Small metadata-only sweeps of unreferenced call bodies and abandoned fences."""
+
 import hashlib
 import json
 import re
@@ -67,8 +68,11 @@ def collect_call_orphans(owner, *, limit=100):
                         continue
                     if getattr(owner, "_source_integrity_uncertain", False):
                         continue
-                    rooted = owner.conn.execute("""SELECT 1 FROM call_payload_roots WHERE artifact_id=?
-                        UNION ALL SELECT 1 FROM payloads WHERE artifact_id=? LIMIT 1""", [path.stem, path.stem]).fetchone()
+                    rooted = owner.conn.execute(
+                        """SELECT 1 FROM call_payload_roots WHERE artifact_id=?
+                        UNION ALL SELECT 1 FROM payloads WHERE artifact_id=? LIMIT 1""",
+                        [path.stem, path.stem],
+                    ).fetchone()
                     if not rooted:
                         path.unlink()
                         removed += 1

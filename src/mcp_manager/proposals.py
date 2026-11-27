@@ -1,5 +1,7 @@
 """Agent MCP proposals and administrator approval workflow."""
+
 import asyncio
+import contextlib
 import json
 import math
 from copy import deepcopy
@@ -23,7 +25,7 @@ from .transports import validate_service_config
 router = APIRouter(prefix="/api/v1/mcp-proposals")
 ADMIN = Depends(admin_user)
 APPROVAL_FIELDS = {"mode", "isolation", "config_isolation"}
-OAUTH_TEST_MESSAGE = "OAuth 类型需要在审批通过并授权后验证"
+OAUTH_TEST_MESSAGE = "OAuth types are verified after approval and authorisation"
 
 
 def validate_proposal_oauth(auth):
@@ -68,27 +70,29 @@ def _unwrap_json_strings(value: dict) -> dict:
 
 def normalize_proposals(value: dict) -> list[dict]:
     if not isinstance(value, dict):
-        raise ValueError("MCP 提议必须是 JSON 对象")  # noqa: TRY004
+        raise ValueError("An MCP proposal must be a JSON object")  # noqa: TRY004
     if APPROVAL_FIELDS & value.keys():
-        raise ValueError("启动策略、实例隔离和 OAuth 配置隔离由审批人设置")
+        raise ValueError(
+            "Startup policy, instance isolation and OAuth configuration isolation are set by the approver"
+        )
     raw = value.get("proposals")
     if raw is None:
         raw = [value]
     elif set(value) != {"proposals"}:
-        raise ValueError("批量提交只能包含 proposals 字段")
+        raise ValueError("A batch submission may only contain the proposals field")
     if isinstance(raw, str) and raw.startswith("["):
-        try:
+        with contextlib.suppress(json.JSONDecodeError):
             raw = json.loads(raw)
-        except json.JSONDecodeError:
-            pass
     if not isinstance(raw, list) or not 1 <= len(raw) <= 100:
-        raise ValueError("proposals 必须包含 1-100 条记录")
+        raise ValueError("proposals must contain 1-100 records")
     result = []
     for item in raw:
         if isinstance(item, dict):
             item = _unwrap_json_strings(item)
             if APPROVAL_FIELDS & item.keys():
-                raise ValueError("启动策略、实例隔离和 OAuth 配置隔离由审批人设置")
+                raise ValueError(
+                    "Startup policy, instance isolation and OAuth configuration isolation are set by the approver"
+                )
         try:
             proposal = ProposedMcp.model_validate(item)
         except PydanticValidationError as exc:
@@ -97,7 +101,7 @@ def normalize_proposals(value: dict) -> list[dict]:
         if data["transport"] == "http":
             data["transport"] = "streamable-http"
         if "config_isolation" in data["config"].get("auth", {}):
-            raise ValueError("OAuth 配置隔离由审批人设置")
+            raise ValueError("OAuth configuration isolation is set by the approver")
         validate_service_config(data["transport"], "service", data["config"])
         if data["config"].get("auth", {}).get("type") == "oauth":
             data["config"]["auth"] = normalize_registration(data["config"]["auth"])
@@ -108,25 +112,53 @@ def normalize_proposals(value: dict) -> list[dict]:
 async def list_proposals(app, user, *, q="", status="", page=1, page_size=20):
     if user.role != "admin":
         raise HTTPException(403, "Administrator required to list MCP proposals")
-    if page < 1 or not 1 <= page_size <= 200 or status not in {"", "pending", "incomplete", "approved", "rejected"}:
+    if (
+        page < 1
+        or not 1 <= page_size <= 200
+        or status not in {"", "pending", "incomplete", "approved", "rejected"}
+    ):
         raise HTTPException(422, "Invalid proposal filters")
     filters = proposal_filters(q, status)
     async with app.state.db.session() as session:
-        counts = dict((await session.execute(select(McpProposal.status, func.count()).group_by(McpProposal.status))).all())
+        counts = dict(
+            (
+                await session.execute(select(McpProposal.status, func.count()).group_by(McpProposal.status))
+            ).all()
+        )
         total = await session.scalar(select(func.count()).select_from(McpProposal).where(*filters))
-        rows = list((await session.scalars(select(McpProposal).where(*filters).order_by(
-            McpProposal.created_at.desc(), McpProposal.id
-        ).offset((page - 1) * page_size).limit(page_size))).all())
-        missing = await session.scalar(select(func.count()).select_from(McpProposal).where(McpProposal.public_name.is_(None)))
+        rows = list(
+            (
+                await session.scalars(
+                    select(McpProposal)
+                    .where(*filters)
+                    .order_by(McpProposal.created_at.desc(), McpProposal.id)
+                    .offset((page - 1) * page_size)
+                    .limit(page_size)
+                )
+            ).all()
+        )
+        missing = await session.scalar(
+            select(func.count()).select_from(McpProposal).where(McpProposal.public_name.is_(None))
+        )
     return {
-        "items": [{
-            "id": row.id, "name": row.public_name or app.state.catalog.unseal(row.payload).get("name", ""),
-            "status": row.status, "purpose": row.purpose, "source": row.source,
-            "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat(),
-            **({"rejection_reason": row.rejection_reason} if row.status == "rejected" else {}),
-        } for row in rows],
-        "total": total, "counts": {key: counts.get(key, 0) for key in ("pending", "incomplete", "approved", "rejected")},
-        "page": page, "page_size": page_size, "total_pages": math.ceil(total / page_size),
+        "items": [
+            {
+                "id": row.id,
+                "name": row.public_name or app.state.catalog.unseal(row.payload).get("name", ""),
+                "status": row.status,
+                "purpose": row.purpose,
+                "source": row.source,
+                "created_at": row.created_at.isoformat(),
+                "updated_at": row.updated_at.isoformat(),
+                **({"rejection_reason": row.rejection_reason} if row.status == "rejected" else {}),
+            }
+            for row in rows
+        ],
+        "total": total,
+        "counts": {key: counts.get(key, 0) for key in ("pending", "incomplete", "approved", "rejected")},
+        "page": page,
+        "page_size": page_size,
+        "total_pages": math.ceil(total / page_size),
         "indexing_needed": bool(missing),
     }
 
@@ -208,12 +240,21 @@ async def submit_proposals(app, user, token, value):
     async with app.state.db.locked() as session:
         actor = await session.get(User, user.id, populate_existing=True)
         current_token = await session.get(ApiToken, token.id, populate_existing=True)
-        if (not actor or actor.disabled or actor.role != "admin" or not current_token
-                or current_token.user_id != actor.id or current_token.disabled
-                or expired(current_token.expires_at) or not current_token.enable_mcp_proposal):
+        if (
+            not actor
+            or actor.disabled
+            or actor.role != "admin"
+            or not current_token
+            or current_token.user_id != actor.id
+            or current_token.disabled
+            or expired(current_token.expires_at)
+            or not current_token.enable_mcp_proposal
+        ):
             raise HTTPException(403, "This administrator token can no longer propose MCP services")
         for item in items:
-            payload = {key: item[key] for key in ("name", "slug", "description", "tags", "transport", "config")}
+            payload = {
+                key: item[key] for key in ("name", "slug", "description", "tags", "transport", "config")
+            }
             row = McpProposal(
                 user_id=user.id,
                 token_id=token.id,
@@ -228,12 +269,19 @@ async def submit_proposals(app, user, token, value):
             session.add(row)
             rows.append(row)
         await session.flush()
-        result = [{"id": row.id, "name": app.state.catalog.unseal(row.payload)["name"], "status": row.status}
-                  for row in rows]
-    await app.state.logs.audit("mcp.proposal.submit", user.id,
+        result = [
+            {"id": row.id, "name": app.state.catalog.unseal(row.payload)["name"], "status": row.status}
+            for row in rows
+        ]
+    await app.state.logs.audit(
+        "mcp.proposal.submit",
+        user.id,
         {"count": len(result), "ids": [item["id"] for item in result]},
-        username=user.username, source="gateway", target_type="proposal")
-    return {"items": result, "message": "MCP 提议已提交，请前往控制面板审批"}
+        username=user.username,
+        source="gateway",
+        target_type="proposal",
+    )
+    return {"items": result, "message": "MCP proposal submitted. Please go to the control panel for approval"}
 
 
 def proposal_filters(q="", status=""):
@@ -242,16 +290,21 @@ def proposal_filters(q="", status=""):
         filters.append(McpProposal.status == status)
     if q:
         pattern = "%" + q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        filters.append(or_(*[
-            func.lower(field).like(pattern, escape="\\")
-            for field in (McpProposal.public_name, McpProposal.purpose, McpProposal.source)
-        ]))
+        filters.append(
+            or_(
+                *[
+                    func.lower(field).like(pattern, escape="\\")
+                    for field in (McpProposal.public_name, McpProposal.purpose, McpProposal.source)
+                ]
+            )
+        )
     return filters
 
 
 @router.get("")
-async def listing(request: Request, q: str = "", status: str = "", page: int = 1,
-                  page_size: int = 20, user=ADMIN):
+async def listing(
+    request: Request, q: str = "", status: str = "", page: int = 1, page_size: int = 20, user=ADMIN
+):
     if page < 1 or not 1 <= page_size <= 200:
         raise HTTPException(422, "Invalid pagination")
     if status not in {"", "pending", "incomplete", "approved", "rejected"}:
@@ -260,16 +313,27 @@ async def listing(request: Request, q: str = "", status: str = "", page: int = 1
     filters = proposal_filters(q, status)
     async with request.app.state.db.session() as session:
         total = await session.scalar(select(func.count()).select_from(McpProposal).where(*filters))
-        rows = list((await session.scalars(select(McpProposal).where(*filters).order_by(
-            McpProposal.created_at.desc(), McpProposal.id
-        ).offset((page - 1) * page_size).limit(page_size))).all())
-        missing = await session.scalar(select(func.count()).select_from(McpProposal).where(
-            McpProposal.public_name.is_(None)
-        ))
+        rows = list(
+            (
+                await session.scalars(
+                    select(McpProposal)
+                    .where(*filters)
+                    .order_by(McpProposal.created_at.desc(), McpProposal.id)
+                    .offset((page - 1) * page_size)
+                    .limit(page_size)
+                )
+            ).all()
+        )
+        missing = await session.scalar(
+            select(func.count()).select_from(McpProposal).where(McpProposal.public_name.is_(None))
+        )
     await web_authorizer(request)()
     result = {
-        "items": [proposal_public(row, request.app.state.catalog) for row in rows], "total": total,
-        "page": page, "page_size": page_size, "total_pages": math.ceil(total / page_size),
+        "items": [proposal_public(row, request.app.state.catalog) for row in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": math.ceil(total / page_size),
         "indexing_needed": bool(missing),
     }
     from .http_budget import ensure_json_budget
@@ -280,8 +344,7 @@ async def listing(request: Request, q: str = "", status: str = "", page: int = 1
 
 
 @router.get("/{proposal_id}")
-async def detail(proposal_id: str, request: Request, response: Response,
-                 reveal: bool = False, user=ADMIN):
+async def detail(proposal_id: str, request: Request, response: Response, reveal: bool = False, user=ADMIN):
     async with request.app.state.db.session() as session:
         row = await session.get(McpProposal, proposal_id)
     if not row:
@@ -289,9 +352,7 @@ async def detail(proposal_id: str, request: Request, response: Response,
     if reveal:
         await web_authorizer(request)()
         response.headers["Cache-Control"] = "no-store"
-    return proposal_public(
-        row, request.app.state.catalog, detail=True, reveal=reveal
-    )
+    return proposal_public(row, request.app.state.catalog, detail=True, reveal=reveal)
 
 
 async def _configure(row, values, catalog, session=None):
@@ -308,9 +369,7 @@ async def _configure(row, values, catalog, session=None):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         if session is not None:
-            duplicate = await session.scalar(
-                select(McpServer.id).where(McpServer.slug == slug)
-            )
+            duplicate = await session.scalar(select(McpServer.id).where(McpServer.slug == slug))
             if duplicate:
                 raise HTTPException(409, "MCP slug already exists")
     if "config" in values:
@@ -387,8 +446,13 @@ async def _persist_test_result(
             row.updated_at = now()
             return True
         return await finish_test(
-            session, proposal_id, run_id=run_id, tested_revision=tested_revision,
-            result=result, status=status, error=error,
+            session,
+            proposal_id,
+            run_id=run_id,
+            tested_revision=tested_revision,
+            result=result,
+            status=status,
+            error=error,
         )
 
 
@@ -413,7 +477,10 @@ async def run_proposal_test(request, proposal_id, user, *, summary=False):
         lease = runtime.create_lease(actor.id, "diagnostic", kind="maintenance")
         spec = ServerSpec(
             "diagnose-proposal-" + uuid4().hex,
-            payload["transport"], payload["config"], "lazy", isolation,
+            payload["transport"],
+            payload["config"],
+            "lazy",
+            isolation,
         )
         if summary:
             from .catalog_types import CatalogScope
@@ -424,17 +491,23 @@ async def run_proposal_test(request, proposal_id, user, *, summary=False):
                 catalog.db, catalog.artifacts, scope, signing_key=catalog.config.jwt_secret
             )
             result = await runtime.perform(
-                spec, lease.id, "ingest_catalog", snapshots, scope, web_authorizer(request),
-                authorize=web_authorizer(request), business=False,
+                spec,
+                lease.id,
+                "ingest_catalog",
+                snapshots,
+                scope,
+                web_authorizer(request),
+                authorize=web_authorizer(request),
+                business=False,
             )
             discovered = None
         else:
             discovered = await runtime.discover(spec, lease.id)
             result = {
-            "tool_count": len(discovered.get("tools", [])),
-            "resource_count": len(discovered.get("resources", [])),
-            "prompt_count": len(discovered.get("prompts", [])),
-            "template_count": len(discovered.get("templates", [])),
+                "tool_count": len(discovered.get("tools", [])),
+                "resource_count": len(discovered.get("resources", [])),
+                "prompt_count": len(discovered.get("prompts", [])),
+                "template_count": len(discovered.get("templates", [])),
                 "capability_errors": discovered.get("capability_errors", []),
             }
         await web_authorizer(request)()
@@ -443,18 +516,29 @@ async def run_proposal_test(request, proposal_id, user, *, summary=False):
         )
         if not published:
             return {"ok": False, "status": "superseded", "run_id": run_id, "tested_revision": tested_revision}
-        response = {"ok": True, **result, **({"capabilities": discovered} if not summary else {}),
-                    "run_id": run_id, "tested_revision": tested_revision}
+        response = {
+            "ok": True,
+            **result,
+            **({"capabilities": discovered} if not summary else {}),
+            "run_id": run_id,
+            "tested_revision": tested_revision,
+        }
         from .http_budget import ensure_json_budget
 
         await ensure_json_budget(response, max_bytes=16384 if summary else 1048576)
         await web_authorizer(request)()
         return response
     except asyncio.CancelledError:
-        await asyncio.shield(_persist_test_result(
-            request, proposal_id, "cancelled", error="Operation cancelled",
-            run_id=run_id, tested_revision=tested_revision,
-        ))
+        await asyncio.shield(
+            _persist_test_result(
+                request,
+                proposal_id,
+                "cancelled",
+                error="Operation cancelled",
+                run_id=run_id,
+                tested_revision=tested_revision,
+            )
+        )
         raise
     except Exception as exc:
         exc = safe_gateway_error(exc, config=payload["config"])
@@ -479,7 +563,9 @@ async def snapshot_store(request, proposal_id):
         if not row or (row.test_result or {}).get("snapshot_owner") != actor.id:
             raise HTTPException(404, "Diagnostic snapshot not found")
         scope = CatalogScope(row.id, actor.id, row.revision, row.test_run_id or "")
-        store = ProposalSnapshotStore(catalog.db, catalog.artifacts, scope, signing_key=catalog.config.jwt_secret)
+        store = ProposalSnapshotStore(
+            catalog.db, catalog.artifacts, scope, signing_key=catalog.config.jwt_secret
+        )
         try:
             await store._check(session, published=True)
         except GatewayError:
@@ -488,13 +574,24 @@ async def snapshot_store(request, proposal_id):
 
 
 @router.get("/{proposal_id}/test-capabilities")
-async def test_capabilities(proposal_id: str, request: Request, kind: str = "tools", q: str = "",
-                            cursor: str | None = None, limit: int = 50, user=ADMIN):
+async def test_capabilities(
+    proposal_id: str,
+    request: Request,
+    kind: str = "tools",
+    q: str = "",
+    cursor: str | None = None,
+    limit: int = 50,
+    user=ADMIN,
+):
     store, scope = await snapshot_store(request, proposal_id)
     page = await store.list_capabilities(scope, kind=kind, query=q, cursor=cursor, limit=limit)
     await web_authorizer(request)()
-    return {"items": page.items, "total": page.total, "next_cursor": page.next_cursor,
-            "generation": page.generation}
+    return {
+        "items": page.items,
+        "total": page.total,
+        "next_cursor": page.next_cursor,
+        "generation": page.generation,
+    }
 
 
 @router.get("/{proposal_id}/test-capabilities/{kind}/{name:path}")
@@ -523,9 +620,7 @@ async def batch_test(data: dict, request: Request, user=ADMIN):
         return await run_proposal_test(request, proposal_id, user, summary=data.get("summary") is True)
 
     async def cancelled(proposal_id):
-        await _persist_test_result(
-            request, proposal_id, "cancelled", error="Operation cancelled"
-        )
+        await _persist_test_result(request, proposal_id, "cancelled", error="Operation cancelled")
 
     return await request.app.state.jobs.submit(
         "mcp.proposal.test", ids, operation, user.id, cancel_operation=cancelled
@@ -574,17 +669,29 @@ async def approve(proposal_id: str, data: dict, request: Request, user=ADMIN):
             if row.status == "approved":
                 return proposal_public(row, catalog)
             created = await approve_proposal(
-                session, proposal_id, actor=actor, expected_revision=data.get("revision"),
-                catalog=catalog, values=data,
+                session,
+                proposal_id,
+                actor=actor,
+                expected_revision=data.get("revision"),
+                catalog=catalog,
+                values=data,
             )
             result = proposal_public(row, catalog)
     except IntegrityError:
         raise HTTPException(409, "MCP slug already exists") from None
     catalog.runtime.versions[created.id] = created.revision
     await catalog.refresh_after_change(created, actor.id, web_authorizer(request))
-    await request.app.state.logs.audit("mcp.proposal.approve", actor.id, {
-        "proposal_id": proposal_id, "mcp_id": created.id,
-    }, target_type="proposal", target_id=proposal_id, target_name=created.name)
+    await request.app.state.logs.audit(
+        "mcp.proposal.approve",
+        actor.id,
+        {
+            "proposal_id": proposal_id,
+            "mcp_id": created.id,
+        },
+        target_type="proposal",
+        target_id=proposal_id,
+        target_name=created.name,
+    )
     return result
 
 

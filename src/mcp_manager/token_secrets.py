@@ -1,4 +1,5 @@
 """Encrypt recoverable API-token material with the gateway's existing key."""
+
 from cryptography.fernet import Fernet, InvalidToken
 
 

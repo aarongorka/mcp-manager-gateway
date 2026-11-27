@@ -1,4 +1,5 @@
 """Durable audit JSONL with a rebuildable index and recoverable physical deletion."""
+
 import asyncio
 import hashlib
 import json
@@ -17,10 +18,37 @@ from .log_index_migrations import migrate_audit_index
 from .storage_async import run_blocking
 
 LOGGER = logging.getLogger(__name__)
-COLUMNS = ("event_id", "timestamp", "action", "category", "actor_type", "user_id", "username",
-           "target_type", "target_id", "target_name", "result", "source", "ip", "request_id")
-FILTERS = {"action", "category", "user_id", "username", "actor_type", "target_type", "target_id",
-           "result", "source", "ip", "q", "from_time", "to_time"}
+COLUMNS = (
+    "event_id",
+    "timestamp",
+    "action",
+    "category",
+    "actor_type",
+    "user_id",
+    "username",
+    "target_type",
+    "target_id",
+    "target_name",
+    "result",
+    "source",
+    "ip",
+    "request_id",
+)
+FILTERS = {
+    "action",
+    "category",
+    "user_id",
+    "username",
+    "actor_type",
+    "target_type",
+    "target_id",
+    "result",
+    "source",
+    "ip",
+    "q",
+    "from_time",
+    "to_time",
+}
 MAX_LINE = 1024 * 1024
 
 
@@ -80,11 +108,22 @@ class AuditStore:
             self.write_failures += 1
             self.consecutive_write_failures += 1
         # Never persist arbitrary exception text: it can contain credentials.
-        self.last_error = {"type": type(exc).__name__, "timestamp": timestamp(), "projection": projection,
-                           "reason": reason, "phase": getattr(exc, "audit_phase", "event_preparation"),
-                           "errno": number, "hint": hint}
-        LOGGER.error("Audit %s failed: reason=%s phase=%s errno=%s",
-                     "projection" if projection else "persistence", reason, self.last_error["phase"], number)
+        self.last_error = {
+            "type": type(exc).__name__,
+            "timestamp": timestamp(),
+            "projection": projection,
+            "reason": reason,
+            "phase": getattr(exc, "audit_phase", "event_preparation"),
+            "errno": number,
+            "hint": hint,
+        }
+        LOGGER.error(
+            "Audit %s failed: reason=%s phase=%s errno=%s",
+            "projection" if projection else "persistence",
+            reason,
+            self.last_error["phase"],
+            number,
+        )
 
     async def append(self, action, user_id, details, *, require=False, **context):
         async with self.owner.capacity:
@@ -129,11 +168,11 @@ class AuditStore:
                             self._sync()
                         except Exception as exc:  # noqa: BLE001 -- durable JSONL recovers on the next index pass.
                             self.conn.rollback()
-                            exc.audit_phase = "index_projection"
+                            exc.audit_phase = "index_projection"  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[missing-attribute] -- dynamic marker read via getattr
                             self._error(exc, projection=True)
                         return identity
         except Exception as exc:
-            exc.audit_phase = phase
+            exc.audit_phase = phase  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[missing-attribute] -- dynamic marker read via getattr
             raise
 
     def _event(self, raw, path, offset):
@@ -150,18 +189,33 @@ class AuditStore:
     def _index(self, event, path, offset, size, scan_id):
         preview = event["details"]
         if event["action"] == "mcp.stop" and preview.get("instance_id"):
-            preview = {key: str(preview[key])[:64] for key in ("reason_code", "instance_id", "lease_id")
-                       if preview.get(key) is not None}
+            preview = {
+                key: str(preview[key])[:64]
+                for key in ("reason_code", "instance_id", "lease_id")
+                if preview.get(key) is not None
+            }
         elif event["action"] == "lease.disconnect" and preview.get("reason_code") in {
-                "lease_timeout", "bridge_heartbeat_timeout"}:
+            "lease_timeout",
+            "bridge_heartbeat_timeout",
+        }:
             ids = preview.get("instance_ids", [])
-            preview = {"reason_code": preview["reason_code"], "instance_count": len(ids) if isinstance(ids, list) else 0}
+            preview = {
+                "reason_code": preview["reason_code"],
+                "instance_count": len(ids) if isinstance(ids, list) else 0,
+            }
         summary = json.dumps(preview, ensure_ascii=False, separators=(",", ":"))[:300]
         fields = COLUMNS + ("summary", "path", "offset", "size", "scan_id")
         values = [event.get(key) for key in COLUMNS] + [summary, path.name, offset, size, scan_id]
         updates = ",".join(key + "=excluded." + key for key in fields if key != "event_id")
-        self.conn.execute("INSERT INTO audit_events(" + ",".join(fields) + ") VALUES(" +
-                          ",".join("?" for _ in fields) + ") ON CONFLICT(event_id) DO UPDATE SET " + updates, values)
+        self.conn.execute(
+            "INSERT INTO audit_events("
+            + ",".join(fields)
+            + ") VALUES("
+            + ",".join("?" for _ in fields)
+            + ") ON CONFLICT(event_id) DO UPDATE SET "
+            + updates,
+            values,
+        )
 
     def _sync(self, *, full=False):
         paths = sorted(self.root.glob("????-??-??.jsonl"))
@@ -173,14 +227,20 @@ class AuditStore:
             self.skipped.pop(name, None)
         for path in paths:
             info = path.stat()
-            saved = self.conn.execute("SELECT offset,mtime_ns,skipped FROM audit_index_offsets WHERE path=?", [path.name]).fetchone()
-            rescan = full or saved is None or saved["offset"] > info.st_size or (
-                saved["offset"] == info.st_size and saved["mtime_ns"] != info.st_mtime_ns)
-            start = 0 if rescan else saved["offset"]
+            saved = self.conn.execute(
+                "SELECT offset,mtime_ns,skipped FROM audit_index_offsets WHERE path=?", [path.name]
+            ).fetchone()
+            rescan = (
+                full
+                or saved is None
+                or saved["offset"] > info.st_size
+                or (saved["offset"] == info.st_size and saved["mtime_ns"] != info.st_mtime_ns)
+            )
+            start = 0 if rescan or saved is None else saved["offset"]
             if not rescan and start == info.st_size:
                 continue
             scan_id = uuid.uuid4().hex
-            skipped = 0 if rescan else saved["skipped"]
+            skipped = 0 if rescan or saved is None else saved["skipped"]
             committed = start
             indexed_batch = 0
             with path.open("rb") as stream:
@@ -210,10 +270,14 @@ class AuditStore:
                     except (ValueError, KeyError, TypeError):
                         skipped += 1
             if rescan:
-                self.conn.execute("DELETE FROM audit_events WHERE path=? AND scan_id!=?", [path.name, scan_id])
-            self.conn.execute("INSERT INTO audit_index_offsets(path,offset,mtime_ns,skipped) VALUES(?,?,?,?) "
-                              "ON CONFLICT(path) DO UPDATE SET offset=excluded.offset,mtime_ns=excluded.mtime_ns,skipped=excluded.skipped",
-                              [path.name, committed, info.st_mtime_ns, skipped])
+                self.conn.execute(
+                    "DELETE FROM audit_events WHERE path=? AND scan_id!=?", [path.name, scan_id]
+                )
+            self.conn.execute(
+                "INSERT INTO audit_index_offsets(path,offset,mtime_ns,skipped) VALUES(?,?,?,?) "
+                "ON CONFLICT(path) DO UPDATE SET offset=excluded.offset,mtime_ns=excluded.mtime_ns,skipped=excluded.skipped",
+                [path.name, committed, info.st_mtime_ns, skipped],
+            )
             self.skipped[path.name] = skipped
         self.conn.commit()
 
@@ -223,8 +287,16 @@ class AuditStore:
             if filters.get(key) not in (None, ""):
                 parts.append(key + "=?")
                 values.append(filters[key])
-        for key, column in (("q", ("action || ' ' || COALESCE(username,'') || ' ' || COALESCE(target_name,'') || ' ' || "
-                                  "COALESCE(target_id,'') || ' ' || COALESCE(summary,'')")), ("username", "COALESCE(username,'')")):
+        for key, column in (
+            (
+                "q",
+                (
+                    "action || ' ' || COALESCE(username,'') || ' ' || COALESCE(target_name,'') || ' ' || "
+                    "COALESCE(target_id,'') || ' ' || COALESCE(summary,'')"
+                ),
+            ),
+            ("username", "COALESCE(username,'')"),
+        ):
             if filters.get(key):
                 value = str(filters[key]).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                 parts.append("LOWER(" + column + ") LIKE LOWER(?) ESCAPE '\\'")
@@ -251,10 +323,19 @@ class AuditStore:
             total = self.conn.execute("SELECT COUNT(*) FROM audit_events" + where, args).fetchone()[0]
             pages = max(1, math.ceil(total / page_size))
             page = min(page, pages)
-            rows = self.conn.execute("SELECT * FROM audit_events" + where +
-                " ORDER BY timestamp DESC,event_id DESC LIMIT ? OFFSET ?", args + [page_size, (page - 1) * page_size]).fetchall()
-            return {"items": [self._summary(row) for row in rows], "total": total, "page": page,
-                    "page_size": page_size, "total_pages": pages}
+            rows = self.conn.execute(
+                "SELECT * FROM audit_events"
+                + where
+                + " ORDER BY timestamp DESC,event_id DESC LIMIT ? OFFSET ?",
+                args + [page_size, (page - 1) * page_size],
+            ).fetchall()
+            return {
+                "items": [self._summary(row) for row in rows],
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": pages,
+            }
 
     @staticmethod
     def _summary(row):
@@ -273,7 +354,10 @@ class AuditStore:
         def read():
             with self.lock, self.owner.gate.operation(), self.source_lock:
                 self._sync()
-                return self._detail(self.conn.execute("SELECT * FROM audit_events WHERE event_id=?", [identity]).fetchone())
+                return self._detail(
+                    self.conn.execute("SELECT * FROM audit_events WHERE event_id=?", [identity]).fetchone()
+                )
+
         return await asyncio.to_thread(read)
 
     async def watermark(self):
@@ -281,6 +365,7 @@ class AuditStore:
             with self.lock, self.owner.gate.operation(), self.source_lock:
                 self._sync()
                 return self.conn.execute("SELECT COALESCE(MAX(seq),0) FROM audit_events").fetchone()[0]
+
         return await asyncio.to_thread(read)
 
     async def export_batch(self, *, max_seq, cursor=None, limit=200, **filters):
@@ -288,24 +373,41 @@ class AuditStore:
             with self.lock, self.owner.gate.operation(), self.source_lock:
                 self._sync()
                 where, args = self._where(filters, max_seq=max_seq, cursor=cursor)
-                rows = self.conn.execute("SELECT * FROM audit_events" + where +
-                    " ORDER BY timestamp DESC,event_id DESC LIMIT ?", args + [limit]).fetchall()
-                return [self._detail(row) for row in rows], ((rows[-1]["timestamp"], rows[-1]["event_id"]) if rows else None)
+                rows = self.conn.execute(
+                    "SELECT * FROM audit_events" + where + " ORDER BY timestamp DESC,event_id DESC LIMIT ?",
+                    args + [limit],
+                ).fetchall()
+                return [self._detail(row) for row in rows], (
+                    (rows[-1]["timestamp"], rows[-1]["event_id"]) if rows else None
+                )
+
         return await asyncio.to_thread(read)
 
     async def status(self):
         def read():
             with self.lock, self.owner.gate.operation(), self.source_lock:
                 self._sync()
-                row = self.conn.execute("SELECT COUNT(*),MIN(timestamp),MAX(timestamp) FROM audit_events").fetchone()
+                row = self.conn.execute(
+                    "SELECT COUNT(*),MIN(timestamp),MAX(timestamp) FROM audit_events"
+                ).fetchone()
                 files = list(self.root.glob("????-??-??.jsonl"))
-                return {"events": row[0], "oldest": row[1], "newest": row[2], "files": len(files),
-                        "bytes": sum(path.stat().st_size for path in files), "write_failures": self.write_failures,
-                        "index_failures": self.index_failures, "last_error": self.last_error,
-                        "consecutive_write_failures": self.consecutive_write_failures,
-                        "last_write_success_at": self.last_write_success_at,
-                        "skipped_records": self.conn.execute("SELECT COALESCE(SUM(skipped),0) FROM audit_index_offsets").fetchone()[0],
-                        "pending_deletions": len(list(self.journals.glob("*.jsonl")))}
+                return {
+                    "events": row[0],
+                    "oldest": row[1],
+                    "newest": row[2],
+                    "files": len(files),
+                    "bytes": sum(path.stat().st_size for path in files),
+                    "write_failures": self.write_failures,
+                    "index_failures": self.index_failures,
+                    "last_error": self.last_error,
+                    "consecutive_write_failures": self.consecutive_write_failures,
+                    "last_write_success_at": self.last_write_success_at,
+                    "skipped_records": self.conn.execute(
+                        "SELECT COALESCE(SUM(skipped),0) FROM audit_index_offsets"
+                    ).fetchone()[0],
+                    "pending_deletions": len(list(self.journals.glob("*.jsonl"))),
+                }
+
         return await asyncio.to_thread(read)
 
     async def rebuild(self):
@@ -313,11 +415,15 @@ class AuditStore:
             with self.lock, self.owner.gate.operation(), self.source_lock:
                 self._recover()
                 self._sync(full=True)
+
         await run_blocking(run)
 
     def _rewrite_targets(self, operation_id):
         from .storage_admission import StorageAdmission
-        paths = self.conn.execute("SELECT DISTINCT path FROM audit_delete_targets WHERE operation_id=?", [operation_id]).fetchall()
+
+        paths = self.conn.execute(
+            "SELECT DISTINCT path FROM audit_delete_targets WHERE operation_id=?", [operation_id]
+        ).fetchall()
         self.conn.commit()
         admission = StorageAdmission(self.owner.root.parent, gate=self.owner.gate)
         try:
@@ -330,11 +436,13 @@ class AuditStore:
                     try:
                         with path.open("rb") as source, temporary.open("xb") as target:
                             pending = bytearray()
+
                             def flush(pending=pending):
                                 if pending:
                                     admission.grow(reservation, max(4096, target.tell() + len(pending)))
                                     target.write(pending)
                                     pending.clear()
+
                             while True:
                                 offset = source.tell()
                                 raw = source.readline(MAX_LINE + 1)
@@ -356,8 +464,14 @@ class AuditStore:
                                     identity = self._event(raw, path, offset)["event_id"]
                                 except (ValueError, KeyError, TypeError):
                                     identity = None
-                                deleted = identity and self.conn.execute("SELECT 1 FROM audit_delete_targets WHERE "
-                                    "operation_id=? AND event_id=?", [operation_id, identity]).fetchone()
+                                deleted = (
+                                    identity
+                                    and self.conn.execute(
+                                        "SELECT 1 FROM audit_delete_targets WHERE "
+                                        "operation_id=? AND event_id=?",
+                                        [operation_id, identity],
+                                    ).fetchone()
+                                )
                                 if not deleted:
                                     pending.extend(raw)
                                     if len(pending) >= 262144:
@@ -370,8 +484,11 @@ class AuditStore:
                         else:
                             path.unlink()
                         self.conn.execute("DELETE FROM audit_index_offsets WHERE path=?", [path.name])
-                        self.conn.execute("DELETE FROM audit_events WHERE path=? AND event_id IN "
-                            "(SELECT event_id FROM audit_delete_targets WHERE operation_id=?)", [path.name, operation_id])
+                        self.conn.execute(
+                            "DELETE FROM audit_events WHERE path=? AND event_id IN "
+                            "(SELECT event_id FROM audit_delete_targets WHERE operation_id=?)",
+                            [path.name, operation_id],
+                        )
                         self.conn.commit()
                     finally:
                         temporary.unlink(missing_ok=True)
@@ -388,15 +505,27 @@ class AuditStore:
                     # Journal paths are generated locally and must remain direct day files.
                     if len(target["path"]) != 16 or "/" in target["path"] or "\\" in target["path"]:
                         raise ValueError("Invalid audit deletion journal")
-                    self.conn.execute("INSERT OR IGNORE INTO audit_delete_targets VALUES(?,?,?)",
-                                      [operation_id, target["event_id"], target["path"]])
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO audit_delete_targets VALUES(?,?,?)",
+                        [operation_id, target["event_id"], target["path"]],
+                    )
                     if number % 250 == 0:
                         self.conn.commit()
             self._rewrite_targets(operation_id)
             self._sync(full=True)
-            self._append(build_event(metadata["action"], metadata["actor"].get("user_id"), {
-                "operation_id": operation_id, "phase": "recovered", "count": metadata["count"],
-                "files": metadata["files"]}, **{key: value for key, value in metadata["actor"].items() if key != "user_id"}))
+            self._append(
+                build_event(
+                    metadata["action"],
+                    metadata["actor"].get("user_id"),
+                    {
+                        "operation_id": operation_id,
+                        "phase": "recovered",
+                        "count": metadata["count"],
+                        "files": metadata["files"],
+                    },
+                    **{key: value for key, value in metadata["actor"].items() if key != "user_id"},
+                )
+            )
             self.conn.execute("DELETE FROM audit_delete_targets WHERE operation_id=?", [operation_id])
             self.conn.commit()
             journal.unlink()
@@ -412,19 +541,34 @@ class AuditStore:
             if ids is not None:
                 if not ids:
                     return {"deleted": 0, "files": 0}
-                where += (" AND " if where else " WHERE ") + "event_id IN (" + ",".join("?" for _ in ids) + ")"
+                where += (
+                    (" AND " if where else " WHERE ") + "event_id IN (" + ",".join("?" for _ in ids) + ")"
+                )
                 args.extend(ids)
             operation_id = uuid.uuid4().hex
-            actor = {key: value for key, value in actor.items() if key != "user_id"} | {"source": actor.get("source", "system"),
-                                                                                     "user_id": actor.get("user_id")}
-            marker_id = self._append(build_event(action, actor["user_id"], {"operation_id": operation_id, "phase": "started"},
-                                     **{key: value for key, value in actor.items() if key != "user_id"}, result="pending"))
+            actor = {key: value for key, value in actor.items() if key != "user_id"} | {
+                "source": actor.get("source", "system"),
+                "user_id": actor.get("user_id"),
+            }
+            marker_id = self._append(
+                build_event(
+                    action,
+                    actor["user_id"],
+                    {"operation_id": operation_id, "phase": "started"},
+                    **{key: value for key, value in actor.items() if key != "user_id"},
+                    result="pending",
+                )
+            )
             # Freeze targets before the start marker's sequence so no management event deletes itself.
             self._sync()
-            marker_seq = self.conn.execute("SELECT seq FROM audit_events WHERE event_id=?", [marker_id]).fetchone()[0]
+            marker_seq = self.conn.execute(
+                "SELECT seq FROM audit_events WHERE event_id=?", [marker_id]
+            ).fetchone()[0]
             where += (" AND " if where else " WHERE ") + "seq<?"
             args.append(marker_seq)
-            count, files = self.conn.execute("SELECT COUNT(*),COUNT(DISTINCT path) FROM audit_events" + where, args).fetchone()
+            count, files = self.conn.execute(
+                "SELECT COUNT(*),COUNT(DISTINCT path) FROM audit_events" + where, args
+            ).fetchone()
             journal = self.journals / (operation_id + ".jsonl")
             staged = journal.with_suffix(".tmp")
             metadata = {"action": action, "actor": actor, "count": count, "files": files}
@@ -441,16 +585,23 @@ class AuditStore:
                     next(stream)
                     for number, raw in enumerate(stream, 1):
                         row = json.loads(raw)
-                        self.conn.execute("INSERT INTO audit_delete_targets VALUES(?,?,?)",
-                                          [operation_id, row["event_id"], row["path"]])
+                        self.conn.execute(
+                            "INSERT INTO audit_delete_targets VALUES(?,?,?)",
+                            [operation_id, row["event_id"], row["path"]],
+                        )
                         if number % 250 == 0:
                             self.conn.commit()
                 self.conn.commit()
                 self._rewrite_targets(operation_id)
                 self._sync(full=True)
-                self._append(build_event(action, actor["user_id"], {
-                    "operation_id": operation_id, "phase": "completed", "count": count, "files": files},
-                    **{key: value for key, value in actor.items() if key != "user_id"}))
+                self._append(
+                    build_event(
+                        action,
+                        actor["user_id"],
+                        {"operation_id": operation_id, "phase": "completed", "count": count, "files": files},
+                        **{key: value for key, value in actor.items() if key != "user_id"},
+                    )
+                )
                 self.conn.execute("DELETE FROM audit_delete_targets WHERE operation_id=?", [operation_id])
                 self.conn.commit()
                 journal.unlink()

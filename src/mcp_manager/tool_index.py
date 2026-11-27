@@ -1,4 +1,5 @@
 """Deterministic field retrieval and fusion with real embedding rankings."""
+
 import asyncio
 import hashlib
 import json
@@ -24,7 +25,7 @@ def tokens(value):
     value = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", value)
     result = re.findall(r"[a-z0-9]+", normalize(value))
     for word in re.findall(r"[\u3400-\u9fff]+", value):
-        result.extend(word[i:i + 2] for i in range(max(1, len(word) - 1)))
+        result.extend(word[i : i + 2] for i in range(max(1, len(word) - 1)))
     return result
 
 
@@ -46,8 +47,12 @@ def schema_text(schema):
 
 
 def document(key, names, fields):
-    return {"id": key, "names": [n for n in names if n],
-            "fields": fields, "text": "\n".join(text for text, _ in fields if text)}
+    return {
+        "id": key,
+        "names": [n for n in names if n],
+        "fields": fields,
+        "text": "\n".join(text for text, _ in fields if text),
+    }
 
 
 def lexical(documents, query):
@@ -58,7 +63,7 @@ def lexical(documents, query):
     df = {term: sum(term in count for count in counts) for term in terms}
     average = sum(sum(c.values()) for c in counts) / max(1, len(counts)) or 1
     scores = {}
-    for doc, count in zip(documents, counts):
+    for doc, count in zip(documents, counts, strict=False):
         score = 0.0
         for text, weight in doc["fields"]:
             field = Counter(tokens(text))
@@ -66,14 +71,26 @@ def lexical(documents, query):
                 frequency = field[term]
                 fuzzy = 1.0
                 if not frequency and len(term) >= 4:
-                    similar = max((SequenceMatcher(None, term, word).ratio()
-                                   for word in field if abs(len(word) - len(term)) <= 2), default=0)
-                    if similar >= .78:
-                        frequency, fuzzy = 1, similar * .65
+                    similar = max(
+                        (
+                            SequenceMatcher(None, term, word).ratio()
+                            for word in field
+                            if abs(len(word) - len(term)) <= 2
+                        ),
+                        default=0,
+                    )
+                    if similar >= 0.78:
+                        frequency, fuzzy = 1, similar * 0.65
                 if frequency:
-                    idf = math.log(1 + (len(documents) - df[term] + .5) / (df[term] + .5))
-                    score += weight * fuzzy * idf * frequency * 2.2 / (
-                        frequency + 1.2 * (.25 + .75 * sum(count.values()) / average))
+                    idf = math.log(1 + (len(documents) - df[term] + 0.5) / (df[term] + 0.5))
+                    score += (
+                        weight
+                        * fuzzy
+                        * idf
+                        * frequency
+                        * 2.2
+                        / (frequency + 1.2 * (0.25 + 0.75 * sum(count.values()) / average))
+                    )
             if normalize(query) in normalize(text):
                 score += weight * 2
         if score > 0:
@@ -89,11 +106,15 @@ async def rank(documents, query, embeddings, config, scope, *, authorize=None, l
     exact = [d for d in documents if normalize(query) in {normalize(n) for n in d["names"]}]
     if exact:
         return [(d, {"match_type": "exact"}) for d in exact], status
-    words = (await lexical_cache(documents, query) if lexical_cache is not None
-             else await asyncio.to_thread(lexical, documents, query))
-    vectors, status = await embeddings.scores(scope, [{"id": d["id"], "text": d["text"]}
-                                                    for d in documents], query, config, authorize=authorize)
-    vectors = {key: value for key, value in vectors.items() if value >= config.get("min_similarity", .5)}
+    words = (
+        await lexical_cache(documents, query)
+        if lexical_cache is not None
+        else await asyncio.to_thread(lexical, documents, query)
+    )
+    vectors, status = await embeddings.scores(
+        scope, [{"id": d["id"], "text": d["text"]} for d in documents], query, config, authorize=authorize
+    )
+    vectors = {key: value for key, value in vectors.items() if value >= config.get("min_similarity", 0.5)}
     word_order = sorted(words, key=lambda key: (-words[key], key))
     vector_order = sorted(vectors, key=lambda key: (-vectors[key], key))
     # Reciprocal Rank Fusion avoids comparing cosine with unbounded lexical scores.
@@ -104,8 +125,14 @@ async def rank(documents, query, embeddings, config, scope, *, authorize=None, l
     by_id = {d["id"]: d for d in documents}
     results = []
     for key in sorted(scores, key=lambda key: (-scores[key], key)):
-        match = {"match_type": "hybrid" if key in words and key in vectors else
-                 "keyword" if key in words else "semantic", "score": round(scores[key], 6)}
+        match = {
+            "match_type": "hybrid"
+            if key in words and key in vectors
+            else "keyword"
+            if key in words
+            else "semantic",
+            "score": round(scores[key], 6),
+        }
         if key in vectors:
             match["semantic_similarity"] = round(vectors[key], 6)
         results.append((by_id[key], match))
@@ -113,8 +140,9 @@ async def rank(documents, query, embeddings, config, scope, *, authorize=None, l
 
 
 def fingerprint(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                     separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def paginate(items, *, cursor, limit, version, key):
@@ -126,11 +154,13 @@ def paginate(items, *, cursor, limit, version, key):
     if cursor and offset >= len(items):
         raise GatewayError("invalid_cursor", "Cursor offset is outside the result")
     selected = []
-    for item in items[offset:offset + limit]:
+    for item in items[offset : offset + limit]:
         candidate = [*selected, item]
-        following = encode_cursor(offset + len(candidate), version, key) if (
-            offset + len(candidate) < len(items)
-        ) else None
+        following = (
+            encode_cursor(offset + len(candidate), version, key)
+            if (offset + len(candidate) < len(items))
+            else None
+        )
         page = {
             "items": candidate,
             "total": len(items),
@@ -148,9 +178,9 @@ def paginate(items, *, cursor, limit, version, key):
                 )
             break
         selected = candidate
-    following = encode_cursor(offset + len(selected), version, key) if (
-        offset + len(selected) < len(items)
-    ) else None
+    following = (
+        encode_cursor(offset + len(selected), version, key) if (offset + len(selected) < len(items)) else None
+    )
     return {
         "items": selected,
         "total": len(items),

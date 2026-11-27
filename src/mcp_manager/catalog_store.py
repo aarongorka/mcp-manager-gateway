@@ -1,4 +1,5 @@
 """Portable, paged catalog reads and short atomic generation publication."""
+
 import asyncio
 import base64
 import hashlib
@@ -6,6 +7,7 @@ import hmac
 import json
 import time
 from collections import OrderedDict
+from typing import Any, Literal, overload
 
 from sqlalchemy import String, and_, cast, delete, func, or_, select, union
 from sqlalchemy.exc import IntegrityError
@@ -85,14 +87,17 @@ def metadata_summary(metadata):
         errors = [{"capability": "metadata", "error": "Invalid capability error metadata"}]
     known, extra = {}, []
     for error in errors:
-        item = error if isinstance(error, dict) else {
-            "capability": "metadata", "error": "Invalid capability error entry"}
+        item = (
+            error
+            if isinstance(error, dict)
+            else {"capability": "metadata", "error": "Invalid capability error entry"}
+        )
         capability = item.get("capability")
         if isinstance(capability, str) and capability in KINDS:
             known.setdefault(capability, item)
         elif len(extra) < 4:
             extra.append(item)
-    selected = list(known.values()) + extra[:4 - len(known)]
+    selected = list(known.values()) + extra[: 4 - len(known)]
     clipped_errors = len(selected) != len(errors)
     for item in selected:
         capability, clipped_name = _metadata_text(item.get("capability", ""), 64)
@@ -114,9 +119,11 @@ def tool_annotation_summary(annotations):
     """Keep display hints bounded without changing the full upstream definition."""
     if not isinstance(annotations, dict):
         return {}
-    result = {key: annotations[key] for key in (
-        "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"
-    ) if type(annotations.get(key)) is bool}
+    result = {
+        key: annotations[key]
+        for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+        if type(annotations.get(key)) is bool
+    }
     if isinstance(annotations.get("title"), str):
         result["title"] = annotations["title"][:256]
     return result
@@ -157,11 +164,14 @@ async def bounded_summary_rows(rows, limit, *, max_bytes=131072):
             cost = len(strict_json_dumps(row.summary).encode("utf-8")) + 1
             if size + cost > max_bytes:
                 if not selected:
-                    raise GatewayError("catalog_entry_too_large", "Capability summary exceeds the page byte budget")
+                    raise GatewayError(
+                        "catalog_entry_too_large", "Capability summary exceeds the page byte budget"
+                    )
                 break
             selected.append(row)
             size += cost
         return selected
+
     return await asyncio.to_thread(select_rows)
 
 
@@ -172,7 +182,7 @@ class CatalogStore:
         self.artifacts = artifacts
         self.signing_key = signing_key.encode() if isinstance(signing_key, str) else signing_key
         self.scope_resolver = scope_resolver
-        self.on_publish = None
+        self.on_publish: Any = None
         self._search_cache = OrderedDict()
         self._search_cache_lock = asyncio.Lock()
         self._search_cache_entries = 64
@@ -186,9 +196,16 @@ class CatalogStore:
             raise ValueError("Unknown capability kind")
 
     async def _validate_scope(self, session, scope):
-        row = await session.get(McpServer, scope.server_id, populate_existing=True, options=[load_only(
-            McpServer.id, McpServer.slug, McpServer.revision, McpServer.isolation, McpServer.mode
-        )])
+        row = await session.get(
+            McpServer,
+            scope.server_id,
+            populate_existing=True,
+            options=[
+                load_only(
+                    McpServer.id, McpServer.slug, McpServer.revision, McpServer.isolation, McpServer.mode
+                )
+            ],
+        )
         if not row or row.revision != scope.revision:
             raise GatewayError("revision_changed", "MCP configuration changed during catalog refresh")
         if row.mode == "disabled":
@@ -199,12 +216,20 @@ class CatalogStore:
                 raise GatewayError("credential_changed", "Catalog credential scope changed")
         return row
 
-    async def _control(self, session, scope, *, create=False):
+    @overload
+    async def _control(self, session, scope, *, create: Literal[True]) -> CatalogControl: ...
+
+    @overload
+    async def _control(self, session, scope, *, create: bool = False) -> CatalogControl | None: ...
+
+    async def _control(self, session, scope, *, create: bool = False) -> CatalogControl | None:
         control = await session.get(CatalogControl, scope_key(scope), populate_existing=True)
         if control and (control.server_id, control.owner) != (scope.server_id, scope.owner):
             raise GatewayError("catalog_hash_collision", "Catalog scope hash collision")
         if control and (control.revision, control.credential_generation) != (
-                scope.revision, scope.credential_generation):
+            scope.revision,
+            scope.credential_generation,
+        ):
             if not create:
                 return None
             control.epoch += 1
@@ -212,9 +237,13 @@ class CatalogStore:
             control.revision, control.credential_generation = scope.revision, scope.credential_generation
             control.health, control.receipt = {}, {}
         if control is None and create:
-            control = CatalogControl(scope_key=scope_key(scope), server_id=scope.server_id,
-                                     owner=scope.owner, revision=scope.revision,
-                                     credential_generation=scope.credential_generation)
+            control = CatalogControl(
+                scope_key=scope_key(scope),
+                server_id=scope.server_id,
+                owner=scope.owner,
+                revision=scope.revision,
+                credential_generation=scope.credential_generation,
+            )
             session.add(control)
             await session.flush()
         return control
@@ -222,10 +251,13 @@ class CatalogStore:
     @staticmethod
     def _matches_receipt(control, generation):
         refresh = (control.receipt or {}).get("refresh", {}) if control else {}
-        return bool(control and generation.control_epoch == control.epoch
-                    and generation.refresh_fence == control.refresh_fence
-                    and refresh.get("ticket") == generation.refresh_ticket
-                    and refresh.get("state") in {"committed", "acknowledged"})
+        return bool(
+            control
+            and generation.control_epoch == control.epoch
+            and generation.refresh_fence == control.refresh_fence
+            and refresh.get("ticket") == generation.refresh_ticket
+            and refresh.get("state") in {"committed", "acknowledged"}
+        )
 
     async def _materialize(self, identity, expected_scope):
         # Retry only the committed projection, never the operation result.
@@ -235,17 +267,28 @@ class CatalogStore:
             async with self.db.locked() as session:
                 generation = await session.get(CatalogGeneration, identity, populate_existing=True)
                 head = await session.get(CatalogHead, scope_key(expected_scope), populate_existing=True)
-                if (not generation or not head or not self._matches_receipt(control, generation)
-                        or head.refresh_id != identity):
+                if (
+                    not generation
+                    or not head
+                    or not self._matches_receipt(control, generation)
+                    or head.refresh_id != identity
+                ):
                     return False
                 if generation.status not in {"pending_control", "ready"}:
                     return False
                 from datetime import timedelta
 
                 from .catalog_models import CatalogManifest
-                old = (await session.scalars(select(CatalogManifest).where(
-                    CatalogManifest.scope_key == generation.scope_key,
-                    CatalogManifest.current.is_(True), CatalogManifest.id != identity))).all()
+
+                old = (
+                    await session.scalars(
+                        select(CatalogManifest).where(
+                            CatalogManifest.scope_key == generation.scope_key,
+                            CatalogManifest.current.is_(True),
+                            CatalogManifest.id != identity,
+                        )
+                    )
+                ).all()
                 for manifest in old:
                     manifest.current = False
                     manifest.retire_after = now() + timedelta(hours=24)
@@ -256,9 +299,14 @@ class CatalogStore:
                 generation.published_at = generation.published_at or now()
                 head.generation_id, head.status, head.pending_id = identity, "ready", None
                 from .embedding_models import EmbeddingVector
-                await session.execute(delete(EmbeddingVector).where(
-                    EmbeddingVector.scope_key == generation.scope_key,
-                    EmbeddingVector.generation_id != identity))
+
+                await session.execute(
+                    delete(EmbeddingVector).where(
+                        EmbeddingVector.scope_key == generation.scope_key,
+                        EmbeddingVector.generation_id != identity,
+                    )
+                )
+            assert control is not None  # _matches_receipt rejects a missing control
             receipt = dict(control.receipt or {})
             receipt["refresh"] = dict(receipt["refresh"], state="acknowledged")
             control.receipt, control.updated_at = receipt, now()
@@ -281,10 +329,16 @@ class CatalogStore:
             control.refresh_fence += 1
             ticket, epoch, fence = uid(), control.epoch, control.refresh_fence
             receipt = dict(control.receipt or {})
-            receipt["refresh"] = {"ticket": ticket, "state": "issued", "epoch": epoch,
-                                  "fence": fence, "expires_at": time.time() + 3600}
+            receipt["refresh"] = {
+                "ticket": ticket,
+                "state": "issued",
+                "epoch": epoch,
+                "fence": fence,
+                "expires_at": time.time() + 3600,
+            }
             control.receipt, control.updated_at = receipt, now()
             from .catalog_operations import current_operation
+
             operation = current_operation.get()
             if operation and operation.scope == scope and operation.ticket:
                 operation.ticket.update(epoch=epoch, fence=fence)
@@ -302,14 +356,24 @@ class CatalogStore:
             if head and (head.server_id != scope.server_id or head.owner != scope.owner):
                 raise GatewayError("catalog_hash_collision", "Catalog scope hash collision")
             generation = CatalogGeneration(
-                scope_key=key, server_id=scope.server_id, owner=scope.owner, revision=scope.revision,
-                credential_generation=scope.credential_generation, status="staging", digest="", counts={},
-                control_epoch=epoch, refresh_fence=fence, refresh_ticket=ticket,
+                scope_key=key,
+                server_id=scope.server_id,
+                owner=scope.owner,
+                revision=scope.revision,
+                credential_generation=scope.credential_generation,
+                status="staging",
+                digest="",
+                counts={},
+                control_epoch=epoch,
+                refresh_fence=fence,
+                refresh_ticket=ticket,
             )
             session.add(generation)
             await session.flush()
             if head is None:
-                head = CatalogHead(scope_key=key, server_id=scope.server_id, owner=scope.owner, status="empty")
+                head = CatalogHead(
+                    scope_key=key, server_id=scope.server_id, owner=scope.owner, status="empty"
+                )
                 session.add(head)
             head.refresh_id = generation.id
             await session.flush()
@@ -330,10 +394,13 @@ class CatalogStore:
         row = await self._validate_scope(session, generation_scope(generation))
         control = await self._control(session, generation_scope(generation))
         refresh = (control.receipt or {}).get("refresh", {}) if control else {}
-        if (not control or control.epoch != generation.control_epoch
-                or control.refresh_fence != generation.refresh_fence
-                or refresh.get("ticket") != generation.refresh_ticket
-                or refresh.get("expires_at", 0) <= time.time()):
+        if (
+            not control
+            or control.epoch != generation.control_epoch
+            or control.refresh_fence != generation.refresh_fence
+            or refresh.get("ticket") != generation.refresh_ticket
+            or refresh.get("expires_at", 0) <= time.time()
+        ):
             raise GatewayError("generation_superseded", "Refresh ticket was superseded or expired")
         return generation, head, row
 
@@ -350,7 +417,13 @@ class CatalogStore:
         for entry in entries:
             if not isinstance(entry, dict):
                 raise TypeError("Capability entries must be objects")
-            name = entry.get("uri") if kind == "resources" else entry.get("uriTemplate") if kind == "templates" else entry.get("name")
+            name = (
+                entry.get("uri")
+                if kind == "resources"
+                else entry.get("uriTemplate")
+                if kind == "templates"
+                else entry.get("name")
+            )
             if not isinstance(name, str) or not name:
                 raise ValueError("Capability entry has no exact name or URI")
             ref = await self.artifacts.put_json(entry, max_bytes=MAX_DEFINITION_BYTES)
@@ -371,30 +444,44 @@ class CatalogStore:
             gateway_name = alias(slug, name) if kind in {"tools", "prompts"} else None
             if gateway_name:
                 summary["gateway_name"] = gateway_name
-            schema_hash = await asyncio.to_thread(
-                lambda definition=entry: digest(strict_json_dumps(definition.get("inputSchema", {})))
-            ) if kind == "tools" else ""
+            schema_hash = (
+                await asyncio.to_thread(
+                    lambda definition=entry: digest(strict_json_dumps(definition.get("inputSchema", {})))
+                )
+                if kind == "tools"
+                else ""
+            )
             entry_id = uid()
-            searchable = entry if kind == "tools" else {
-                key: entry[key] for key in ("name", "title", "description") if key in entry
-            }
+            searchable = (
+                entry
+                if kind == "tools"
+                else {key: entry[key] for key in ("name", "title", "description") if key in entry}
+            )
             search_text = await asyncio.to_thread(searchable_text, searchable)
-            values = {
-                "id": entry_id, "generation_id": identity, "kind": kind,
-                "original_name": name, "name_hash": digest(name),
+            values: dict[str, Any] = {
+                "id": entry_id,
+                "generation_id": identity,
+                "kind": kind,
+                "original_name": name,
+                "name_hash": digest(name),
                 # A bounded ASCII sort prefix + full hash gives portable deterministic keyset pagination.
                 "sort_key": name.encode("utf-8")[:128].hex(),
-                "gateway_name": gateway_name, "gateway_hash": digest(gateway_name) if gateway_name else None,
+                "gateway_name": gateway_name,
+                "gateway_hash": digest(gateway_name) if gateway_name else None,
                 "legacy_gateway_hash": digest(server_id + "__" + name) if gateway_name else None,
-                "schema_hash": schema_hash, "summary": summary, "search_text": search_text,
-                "artifact_id": ref.id, "artifact_bytes": ref.size_bytes,
+                "schema_hash": schema_hash,
+                "summary": summary,
+                "search_text": search_text,
+                "artifact_id": ref.id,
+                "artifact_bytes": ref.size_bytes,
             }
             term_rows = []
             if kind == "tools":
                 from .catalog_retrieval import index_document
 
                 term_rows = await asyncio.to_thread(
-                    index_document, identity,
+                    index_document,
+                    identity,
                     {**entry, "entry_id": entry_id, "search_text": search_text},
                 )
             prepared.append((ref, values, term_rows))
@@ -402,9 +489,14 @@ class CatalogStore:
             async with self.artifacts.hold([ref for ref, _, _ in prepared]), self.db.locked() as session:
                 await self._staging(session, identity)
                 from .catalog_sql_budget import check_sql_budget
-                estimated = sum(1024 + len(strict_json_dumps(values["summary"]).encode())
-                                + len(values["search_text"].encode()) + len(values["original_name"].encode())
-                                for _, values, _ in prepared)
+
+                estimated = sum(
+                    1024
+                    + len(strict_json_dumps(values["summary"]).encode())
+                    + len(values["search_text"].encode())
+                    + len(values["original_name"].encode())
+                    for _, values, _ in prepared
+                )
                 await check_sql_budget(session, estimated, retiring=True)
                 pending_terms = []
                 for ref, values, term_rows in prepared:
@@ -421,13 +513,15 @@ class CatalogStore:
             for offset in range(0, len(pending_terms), 5000):
                 async with self.db.locked() as session:
                     await self._staging(session, identity)
-                    await check_sql_budget(session, len(pending_terms[offset:offset + 5000]) * 1024)
-                    await insert_term_rows(session, pending_terms[offset:offset + 5000])
+                    await check_sql_budget(session, len(pending_terms[offset : offset + 5000]) * 1024)
+                    await insert_term_rows(session, pending_terms[offset : offset + 5000])
             async with self.db.locked() as session:
                 generation, _, _ = await self._staging(session, identity)
                 generation.pending_pages -= 1
         except IntegrityError:
-            raise GatewayError("catalog_duplicate_entry", "Catalog contains duplicate entries or conflicting hashes") from None
+            raise GatewayError(
+                "catalog_duplicate_entry", "Catalog contains duplicate entries or conflicting hashes"
+            ) from None
 
     async def set_metadata(self, identity, metadata):
         summary = await asyncio.to_thread(metadata_summary, metadata)
@@ -440,9 +534,15 @@ class CatalogStore:
         while True:
             async with self.db.locked() as session:
                 await self._staging(session, identity)
-                ids = list((await session.scalars(select(CatalogEntry.id).where(
-                    CatalogEntry.generation_id == identity, CatalogEntry.kind == kind
-                ).limit(250))).all())
+                ids = list(
+                    (
+                        await session.scalars(
+                            select(CatalogEntry.id)
+                            .where(CatalogEntry.generation_id == identity, CatalogEntry.kind == kind)
+                            .limit(250)
+                        )
+                    ).all()
+                )
                 if not ids:
                     return
                 await session.execute(delete(CatalogEntry).where(CatalogEntry.id.in_(ids)))
@@ -454,10 +554,19 @@ class CatalogStore:
             errors = (generation.details or {}).get("capability_errors") or []
             if errors and head.generation_id:
                 previous = await session.get(CatalogGeneration, head.generation_id)
-                lost = [item.get("capability") for item in errors if isinstance(item, dict)
-                        and (previous.counts or {}).get(item.get("capability"), 0)] if previous else []
+                lost: list[Any] = (
+                    [
+                        item.get("capability")
+                        for item in errors
+                        if isinstance(item, dict) and (previous.counts or {}).get(item.get("capability"), 0)
+                    ]
+                    if previous
+                    else []
+                )
                 if previous and generation_scope(previous) == expected_scope and lost:
-                    raise GatewayError("discovery_failed", "Capability refresh failed for: " + ", ".join(lost))
+                    raise GatewayError(
+                        "discovery_failed", "Capability refresh failed for: " + ", ".join(lost)
+                    )
             if generation_scope(generation) != expected_scope:
                 raise GatewayError("credential_changed", "Catalog refresh does not match the current scope")
             if generation.pending_pages:
@@ -472,12 +581,18 @@ class CatalogStore:
                 CatalogEntry.kind, CatalogEntry.name_hash, CatalogEntry.artifact_id, CatalogEntry.summary
             ).where(CatalogEntry.generation_id == identity)
             if previous is not None:
-                statement = statement.where(or_(
-                    CatalogEntry.kind > previous[0],
-                    and_(CatalogEntry.kind == previous[0], CatalogEntry.name_hash > previous[1])))
+                statement = statement.where(
+                    or_(
+                        CatalogEntry.kind > previous[0],
+                        and_(CatalogEntry.kind == previous[0], CatalogEntry.name_hash > previous[1]),
+                    )
+                )
             async with self.db.session() as session:
-                rows = (await session.execute(statement.order_by(
-                    CatalogEntry.kind, CatalogEntry.name_hash).limit(250))).all()
+                rows = (
+                    await session.execute(
+                        statement.order_by(CatalogEntry.kind, CatalogEntry.name_hash).limit(250)
+                    )
+                ).all()
             if not rows:
                 break
             previous = (rows[-1].kind, rows[-1].name_hash)
@@ -494,23 +609,35 @@ class CatalogStore:
                     if description and len(descriptions) < 3 and description not in descriptions:
                         descriptions.append(description)
             await asyncio.sleep(0)
-        generated = ("Provides " + str(counts["tools"]) + " tools: " + (
-            "; ".join(descriptions) if descriptions else ", ".join(sorted(preview)[:6])
-        ))[:480] if preview or descriptions else ""
+        generated = (
+            (
+                "Provides "
+                + str(counts["tools"])
+                + " tools: "
+                + ("; ".join(descriptions) if descriptions else ", ".join(sorted(preview)[:6]))
+            )[:480]
+            if preview or descriptions
+            else ""
+        )
         from .catalog_manifests import build_manifest
+
         await build_manifest(self, generation, counts, accumulator.hexdigest())
         async with self.db.locked() as session:
             generation = await session.get(CatalogGeneration, identity, populate_existing=True)
             head = await session.get(CatalogHead, scope_key(expected_scope), populate_existing=True)
             await self._validate_scope(session, expected_scope)
             if (
-                not generation or not head or head.refresh_id != identity or generation.status != "publishing"
+                not generation
+                or not head
+                or head.refresh_id != identity
+                or generation.status != "publishing"
                 or generation_scope(generation) != expected_scope
             ):
                 raise GatewayError("generation_superseded", "Catalog changed before publication")
             generation.counts, generation.digest = counts, accumulator.hexdigest()
-            generation.details = dict(generation.details or {}, tools_preview=sorted(preview),
-                                      generated_description=generated)
+            generation.details = dict(
+                generation.details or {}, tools_preview=sorted(preview), generated_description=generated
+            )
             from .embeddings import reuse_generation_vectors
 
             await reuse_generation_vectors(session, head.generation_id, generation)
@@ -521,17 +648,24 @@ class CatalogStore:
             await self._validate_scope(primary, expected_scope)
             control = await self._control(primary, expected_scope)
             refresh = (control.receipt or {}).get("refresh", {}) if control else {}
-            if (not control or control.epoch != generation.control_epoch
-                    or control.refresh_fence != generation.refresh_fence
-                    or refresh.get("ticket") != generation.refresh_ticket
-                    or refresh.get("expires_at", 0) <= time.time()):
-                raise GatewayError("generation_superseded", "Refresh ticket was superseded before receipt commit")
+            if (
+                not control
+                or control.epoch != generation.control_epoch
+                or control.refresh_fence != generation.refresh_fence
+                or refresh.get("ticket") != generation.refresh_ticket
+                or refresh.get("expires_at", 0) <= time.time()
+            ):
+                raise GatewayError(
+                    "generation_superseded", "Refresh ticket was superseded before receipt commit"
+                )
             receipt = dict(control.receipt or {})
             if refresh.get("state") == "issued":
                 from .catalog_operations import current_operation
+
                 operation = current_operation.get()
-                receipt["refresh"] = dict(refresh, state="committed",
-                                          operation_id=operation.identity if operation else None)
+                receipt["refresh"] = dict(
+                    refresh, state="committed", operation_id=operation.identity if operation else None
+                )
                 control.health = {}
                 control.directory_sequence += 1
                 control.success_sequence += 1
@@ -539,8 +673,9 @@ class CatalogStore:
                 if operation:
                     operation.success_version = control.success_sequence
                     if operation.ticket:
-                        operation.ticket.update(success=control.success_sequence, fence=control.refresh_fence,
-                                                epoch=control.epoch)
+                        operation.ticket.update(
+                            success=control.success_sequence, fence=control.refresh_fence, epoch=control.epoch
+                        )
         await self._materialize(identity, expected_scope)
         async with self.db.session() as session:
             result = generation_ref(await session.get(CatalogGeneration, identity))
@@ -551,11 +686,19 @@ class CatalogStore:
     async def _current(self, session, scope):
         # The authoritative pair shares one primary snapshot; the head and
         # generation share one derived snapshot. Never join across databases.
-        pair = (await session.execute(select(McpServer, CatalogControl).outerjoin(
-            CatalogControl, CatalogControl.scope_key == scope_key(scope)
-        ).options(load_only(
-            McpServer.id, McpServer.slug, McpServer.revision, McpServer.isolation, McpServer.mode
-        )).where(McpServer.id == scope.server_id).execution_options(populate_existing=True))).first()
+        pair = (
+            await session.execute(
+                select(McpServer, CatalogControl)
+                .outerjoin(CatalogControl, CatalogControl.scope_key == scope_key(scope))
+                .options(
+                    load_only(
+                        McpServer.id, McpServer.slug, McpServer.revision, McpServer.isolation, McpServer.mode
+                    )
+                )
+                .where(McpServer.id == scope.server_id)
+                .execution_options(populate_existing=True)
+            )
+        ).first()
         if pair is None:
             return None
         row, control = pair
@@ -564,24 +707,46 @@ class CatalogStore:
         if control and (control.server_id, control.owner) != (scope.server_id, scope.owner):
             raise GatewayError("catalog_hash_collision", "Catalog scope hash collision")
         if not control or (control.revision, control.credential_generation) != (
-                scope.revision, scope.credential_generation):
+            scope.revision,
+            scope.credential_generation,
+        ):
             return None
-        pair = (await session.execute(select(CatalogHead, CatalogGeneration).join(
-            CatalogGeneration, CatalogGeneration.id == CatalogHead.generation_id
-        ).where(CatalogHead.scope_key == scope_key(scope)).execution_options(populate_existing=True))).first()
+        pair = (
+            await session.execute(
+                select(CatalogHead, CatalogGeneration)
+                .join(CatalogGeneration, CatalogGeneration.id == CatalogHead.generation_id)
+                .where(CatalogHead.scope_key == scope_key(scope))
+                .execution_options(populate_existing=True)
+            )
+        ).first()
         if pair is None:
             return None
         head, generation = pair
-        if (head.owner != scope.owner or head.server_id != scope.server_id or head.status != "ready"
-                or generation.control_epoch != control.epoch or generation.status != "ready"
-                or generation_scope(generation) != scope):
+        if (
+            head.owner != scope.owner
+            or head.server_id != scope.server_id
+            or head.status != "ready"
+            or generation.control_epoch != control.epoch
+            or generation.status != "ready"
+            or generation_scope(generation) != scope
+        ):
             return None
         if self.scope_resolver and await self.scope_resolver(session, row, scope.owner) != scope:
             return None
         return generation
 
-    async def query_tool_entries(self, generations, *, kind="tools", query="", exact_names=None, offset=0, limit=20,
-                                 uri_prefix="", display_name=None):
+    async def query_tool_entries(
+        self,
+        generations,
+        *,
+        kind="tools",
+        query="",
+        exact_names=None,
+        offset=0,
+        limit=20,
+        uri_prefix="",
+        display_name=None,
+    ):
         """Filter/count/page lightweight rows in SQL before any contract or artifact read."""
         self._check_kind(kind)
         if query and exact_names is None and kind == "tools":
@@ -593,11 +758,17 @@ class CatalogStore:
                 if candidates is not None:
                     self._search_cache.move_to_end(cache_key)
             if candidates is None:
-                candidates = tuple(await search_candidates(
-                    self.db, list(generations), query, limit=MAX_CANDIDATES
-                ))
-                cost = sum(len(row.search_text.encode()) + len(strict_json_dumps(row.summary).encode()) + 512
-                           for row in candidates) + sum(len(identity) for identity in generations) + len(query.encode())
+                candidates = tuple(
+                    await search_candidates(self.db, list(generations), query, limit=MAX_CANDIDATES)
+                )
+                cost = (
+                    sum(
+                        len(row.search_text.encode()) + len(strict_json_dumps(row.summary).encode()) + 512
+                        for row in candidates
+                    )
+                    + sum(len(identity) for identity in generations)
+                    + len(query.encode())
+                )
                 if cost <= self._search_cache_max_bytes:
                     async with self._search_cache_lock:
                         self._search_cache_bytes -= self._search_sizes.pop(cache_key, 0)
@@ -605,21 +776,32 @@ class CatalogStore:
                         self._search_sizes[cache_key] = cost
                         self._search_cache_bytes += cost
                         self._search_cache.move_to_end(cache_key)
-                        while (len(self._search_cache) > self._search_cache_entries
-                               or self._search_cache_bytes > self._search_cache_max_bytes):
+                        while (
+                            len(self._search_cache) > self._search_cache_entries
+                            or self._search_cache_bytes > self._search_cache_max_bytes
+                        ):
                             removed, _ = self._search_cache.popitem(last=False)
                             self._search_cache_bytes -= self._search_sizes.pop(removed)
             total = len(candidates)
-            return total, list(candidates[offset:offset + limit]) if limit else []
+            return total, list(candidates[offset : offset + limit]) if limit else []
         # Exact name hits are selective. Keep authorization as a residual
         # membership check so SQLite cannot enumerate every allowed generation
         # and scan all its tools before applying the exact-name hit set.
-        generation_column = cast(CatalogEntry.generation_id, String) if exact_names is not None else CatalogEntry.generation_id
+        generation_column = (
+            cast(CatalogEntry.generation_id, String)
+            if exact_names is not None
+            else CatalogEntry.generation_id
+        )
         filters = [generation_column.in_(select(ALLOWED.c.id)), CatalogEntry.kind == kind]
         if uri_prefix:
-            filters.append(func.hex(CatalogEntry.original_name).startswith(uri_prefix.encode("utf-8").hex().upper()))
+            filters.append(
+                func.hex(CatalogEntry.original_name).startswith(uri_prefix.encode("utf-8").hex().upper())
+            )
         if display_name is not None:
-            filters.append(func.hex(CatalogEntry.summary["name"].as_string()) == display_name.encode("utf-8").hex().upper())
+            filters.append(
+                func.hex(CatalogEntry.summary["name"].as_string())
+                == display_name.encode("utf-8").hex().upper()
+            )
         if exact_names is not None:
             hashes = [digest(name) for name in exact_names]
             matches = union(
@@ -630,8 +812,15 @@ class CatalogStore:
             # A global miss contains no authorized result. Avoid constructing
             # thousands of allowed-scope rows just to prove that zero remains zero.
             async with self.db.session() as probe:
-                hit_generations = list((await probe.scalars(select(CatalogEntry.generation_id).where(
-                    CatalogEntry.kind == kind, CatalogEntry.id.in_(select(matches.c.id))).limit(251))).all())
+                hit_generations = list(
+                    (
+                        await probe.scalars(
+                            select(CatalogEntry.generation_id)
+                            .where(CatalogEntry.kind == kind, CatalogEntry.id.in_(select(matches.c.id)))
+                            .limit(251)
+                        )
+                    ).all()
+                )
             if not hit_generations:
                 return 0, []
             if len(hit_generations) <= 250:
@@ -644,20 +833,34 @@ class CatalogStore:
                     return 0, []
             filters.append(CatalogEntry.id.in_(select(matches.c.id)))
         elif query:
-            pattern = "%" + query.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            pattern = (
+                "%" + query.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            )
             filters.append(CatalogEntry.search_text.like(pattern, escape="\\"))
         async with query_generations(self.db, generations) as session:
             total = await session.scalar(select(func.count()).select_from(CatalogEntry).where(*filters))
-            rows = (await session.execute(select(
-                CatalogEntry.id, CatalogEntry.generation_id, CatalogGeneration.server_id,
-                CatalogEntry.original_name,
-                CatalogEntry.gateway_name, CatalogEntry.schema_hash, CatalogEntry.artifact_id,
-                CatalogEntry.artifact_bytes, CatalogEntry.summary, CatalogEntry.search_text,
-            ).join(CatalogGeneration, CatalogGeneration.id == CatalogEntry.generation_id).join(
-                CatalogServer, CatalogServer.id == CatalogGeneration.server_id
-            ).where(*filters).order_by(
-                CatalogServer.slug, CatalogEntry.sort_key, CatalogEntry.name_hash
-            ).offset(offset).limit(limit))).all()
+            rows = (
+                await session.execute(
+                    select(
+                        CatalogEntry.id,
+                        CatalogEntry.generation_id,
+                        CatalogGeneration.server_id,
+                        CatalogEntry.original_name,
+                        CatalogEntry.gateway_name,
+                        CatalogEntry.schema_hash,
+                        CatalogEntry.artifact_id,
+                        CatalogEntry.artifact_bytes,
+                        CatalogEntry.summary,
+                        CatalogEntry.search_text,
+                    )
+                    .join(CatalogGeneration, CatalogGeneration.id == CatalogEntry.generation_id)
+                    .join(CatalogServer, CatalogServer.id == CatalogGeneration.server_id)
+                    .where(*filters)
+                    .order_by(CatalogServer.slug, CatalogEntry.sort_key, CatalogEntry.name_hash)
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
             return total, rows
 
     async def has_scope(self, scope):
@@ -673,8 +876,10 @@ class CatalogStore:
                 "generation": generation.id if generation else None,
                 "catalog_version": generation.digest if generation else "",
                 "status": "ready" if generation else "empty",
-                "tool_count": counts.get("tools", 0), "resource_count": counts.get("resources", 0),
-                "prompt_count": counts.get("prompts", 0), "template_count": counts.get("templates", 0),
+                "tool_count": counts.get("tools", 0),
+                "resource_count": counts.get("resources", 0),
+                "prompt_count": counts.get("prompts", 0),
+                "template_count": counts.get("templates", 0),
                 **(generation.details if generation else {}),
             }
 
@@ -686,72 +891,137 @@ class CatalogStore:
         controls, servers, rows = {}, {}, []
         keys = list(expected)
         for offset in range(0, len(keys), 250):
-            batch = keys[offset:offset + 250]
+            batch = keys[offset : offset + 250]
             async with self.db.session() as session:
-                pending = (await session.execute(select(CatalogHead.scope_key, CatalogHead.pending_id).where(
-                    CatalogHead.scope_key.in_(batch), CatalogHead.pending_id.is_not(None)))).all()
+                pending = (
+                    await session.execute(
+                        select(CatalogHead.scope_key, CatalogHead.pending_id).where(
+                            CatalogHead.scope_key.in_(batch), CatalogHead.pending_id.is_not(None)
+                        )
+                    )
+                ).all()
             for key, identity in pending:
                 await self._materialize(identity, expected[key])
             async with self.authority.session() as primary:
-                controls.update({row.scope_key: row for row in (await primary.execute(select(
-                    CatalogControl.scope_key, CatalogControl.revision, CatalogControl.credential_generation,
-                    CatalogControl.epoch, CatalogControl.health
-                ).where(CatalogControl.scope_key.in_(batch)))).all()})
+                controls.update(
+                    {
+                        row.scope_key: row
+                        for row in (
+                            await primary.execute(
+                                select(
+                                    CatalogControl.scope_key,
+                                    CatalogControl.revision,
+                                    CatalogControl.credential_generation,
+                                    CatalogControl.epoch,
+                                    CatalogControl.health,
+                                ).where(CatalogControl.scope_key.in_(batch))
+                            )
+                        ).all()
+                    }
+                )
                 ids = list({expected[key].server_id for key in batch})
-                servers.update({row.id: row for row in (await primary.execute(select(
-                    McpServer.id, McpServer.revision, McpServer.mode).where(
-                        McpServer.id == ids[0] if len(ids) == 1 else McpServer.id.in_(ids)))).all()})
+                servers.update(
+                    {
+                        row.id: row
+                        for row in (
+                            await primary.execute(
+                                select(McpServer.id, McpServer.revision, McpServer.mode).where(
+                                    McpServer.id == ids[0] if len(ids) == 1 else McpServer.id.in_(ids)
+                                )
+                            )
+                        ).all()
+                    }
+                )
             async with self.db.session() as session:
-                rows.extend((await session.execute(select(
-                    CatalogHead.scope_key, CatalogHead.server_id, CatalogHead.owner, CatalogHead.status,
-                    CatalogGeneration.id.label("generation_id"), CatalogGeneration.status.label("generation_status"),
-                    CatalogGeneration.revision, CatalogGeneration.credential_generation,
-                    CatalogGeneration.control_epoch, CatalogGeneration.counts,
-                    CatalogGeneration.published_at, CatalogGeneration.details,
-                ).select_from(CatalogHead).outerjoin(CatalogGeneration,
-                    CatalogHead.generation_id == CatalogGeneration.id
-                ).where(CatalogHead.scope_key.in_(batch)))).all())
+                rows.extend(
+                    (
+                        await session.execute(
+                            select(
+                                CatalogHead.scope_key,
+                                CatalogHead.server_id,
+                                CatalogHead.owner,
+                                CatalogHead.status,
+                                CatalogGeneration.id.label("generation_id"),
+                                CatalogGeneration.status.label("generation_status"),
+                                CatalogGeneration.revision,
+                                CatalogGeneration.credential_generation,
+                                CatalogGeneration.control_epoch,
+                                CatalogGeneration.counts,
+                                CatalogGeneration.published_at,
+                                CatalogGeneration.details,
+                            )
+                            .select_from(CatalogHead)
+                            .outerjoin(CatalogGeneration, CatalogHead.generation_id == CatalogGeneration.id)
+                            .where(CatalogHead.scope_key.in_(batch))
+                        )
+                    ).all()
+                )
         result = {}
         for row in rows:
             scope = expected[row.scope_key]
             control, server = controls.get(row.scope_key), servers.get(row.server_id)
-            valid = bool(control and server and server.mode != "disabled" and server.revision == scope.revision
-                         and (control.revision, control.credential_generation) == (
-                             scope.revision, scope.credential_generation))
-            ready = bool(valid and row.status == "ready" and row.generation_status == "ready"
-                         and row.control_epoch == control.epoch
-                         and CatalogScope(row.server_id, row.owner, row.revision,
-                                          row.credential_generation) == scope)
-            health = control.health if valid else {}
+            valid = bool(
+                control
+                and server
+                and server.mode != "disabled"
+                and server.revision == scope.revision
+                and (control.revision, control.credential_generation)
+                == (scope.revision, scope.credential_generation)
+            )
+            ready = bool(
+                valid
+                and row.status == "ready"
+                and row.generation_status == "ready"
+                and control
+                and row.control_epoch == control.epoch
+                and CatalogScope(row.server_id, row.owner, row.revision, row.credential_generation) == scope
+            )
+            health = control.health if control and valid else {}
             counts = (row.counts or {}) if ready else {}
             item = {
                 "generation": row.generation_id if ready else None,
-                "control_epoch": control.epoch if valid else None,
-                "cache_status": "ready" if ready else "error" if health.get("invalidated") or row.status == "error" else "empty",
+                "control_epoch": control.epoch if control and valid else None,
+                "cache_status": "ready"
+                if ready
+                else "error"
+                if health.get("invalidated") or row.status == "error"
+                else "empty",
                 "cache_at": row.published_at if ready else None,
                 **{key[:-1] + "_count": counts.get(key, 0) for key in KINDS},
                 **{key: value for key, value in health.items() if key != "invalidated"},
             }
             if preview:
                 details = (row.details or {}) if ready else {}
-                item.update(tools_preview=details.get("tools_preview", []),
-                            generated_description=details.get("generated_description", ""))
+                item.update(
+                    tools_preview=details.get("tools_preview", []),
+                    generated_description=details.get("generated_description", ""),
+                )
             result[row.server_id] = item
         for key, scope in expected.items():
             if scope.server_id in result:
                 continue
             control = controls.get(key)
             server = servers.get(scope.server_id)
-            if (control and server and server.revision == scope.revision
-                    and (control.revision, control.credential_generation) == (
-                        scope.revision, scope.credential_generation)):
+            if (
+                control
+                and server
+                and server.revision == scope.revision
+                and (control.revision, control.credential_generation)
+                == (scope.revision, scope.credential_generation)
+            ):
                 health = dict(control.health or {})
                 result[scope.server_id] = {
-                    "generation": None, "control_epoch": control.epoch,
+                    "generation": None,
+                    "control_epoch": control.epoch,
                     "cache_status": "error" if health else "empty",
-                    "cache_at": None, **{kind[:-1] + "_count": 0 for kind in KINDS},
+                    "cache_at": None,
+                    **{kind[:-1] + "_count": 0 for kind in KINDS},
                     **({"tools_preview": [], "generated_description": ""} if preview else {}),
-                    **{name: value for name, value in health.items() if name not in {"invalidated", "failure_sequence"}},
+                    **{
+                        name: value
+                        for name, value in health.items()
+                        if name not in {"invalidated", "failure_sequence"}
+                    },
                 }
         return result
 
@@ -769,7 +1039,11 @@ class CatalogStore:
             if not hmac.compare_digest(signature, hmac.new(self.signing_key, raw, hashlib.sha256).digest()):
                 raise ValueError
             payload = json.loads(raw)
-            if payload["binding"] != binding or not isinstance(payload["key"], list) or len(payload["key"]) != 2:
+            if (
+                payload["binding"] != binding
+                or not isinstance(payload["key"], list)
+                or len(payload["key"]) != 2
+            ):
                 raise ValueError
             return payload["key"]
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
@@ -787,34 +1061,59 @@ class CatalogStore:
                 if cursor:
                     raise GatewayError("invalid_cursor", "Catalog scope or generation changed")
                 return CatalogPage([], 0, None, "")
-            binding = digest(strict_json_dumps([scope_key(scope), generation.id, scope.revision,
-                                               scope.credential_generation, kind, query, limit]))
+            binding = digest(
+                strict_json_dumps(
+                    [
+                        scope_key(scope),
+                        generation.id,
+                        scope.revision,
+                        scope.credential_generation,
+                        kind,
+                        query,
+                        limit,
+                    ]
+                )
+            )
             key = self._decode_cursor(cursor, binding) if cursor else None
             filters = [CatalogEntry.generation_id == generation.id, CatalogEntry.kind == kind]
             if query:
                 escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                 filters.append(CatalogEntry.search_text.like("%" + escaped + "%", escape="\\"))
             total = await session.scalar(select(func.count()).select_from(CatalogEntry).where(*filters))
-            statement = select(CatalogEntry.summary, CatalogEntry.sort_key, CatalogEntry.name_hash).where(*filters)
+            statement = select(CatalogEntry.summary, CatalogEntry.sort_key, CatalogEntry.name_hash).where(
+                *filters
+            )
             if key:
-                statement = statement.where(or_(
-                    CatalogEntry.sort_key > key[0],
-                    and_(CatalogEntry.sort_key == key[0], CatalogEntry.name_hash > key[1]),
-                ))
-            rows = (await session.execute(statement.order_by(
-                CatalogEntry.sort_key, CatalogEntry.name_hash
-            ).limit(limit + 1))).all()
+                statement = statement.where(
+                    or_(
+                        CatalogEntry.sort_key > key[0],
+                        and_(CatalogEntry.sort_key == key[0], CatalogEntry.name_hash > key[1]),
+                    )
+                )
+            rows = (
+                await session.execute(
+                    statement.order_by(CatalogEntry.sort_key, CatalogEntry.name_hash).limit(limit + 1)
+                )
+            ).all()
             selected = await bounded_summary_rows(rows, limit)
-            next_cursor = self._cursor({"binding": binding, "key": [selected[-1].sort_key, selected[-1].name_hash]}) if len(rows) > len(selected) else None
+            next_cursor = (
+                self._cursor({"binding": binding, "key": [selected[-1].sort_key, selected[-1].name_hash]})
+                if len(rows) > len(selected)
+                else None
+            )
             return CatalogPage([dict(row.summary) for row in selected], total, next_cursor, generation.id)
 
     async def _entry(self, session, scope, kind, name):
         generation = await self._current(session, scope)
         if not generation:
             return None
-        entry = await session.scalar(select(CatalogEntry).where(
-            CatalogEntry.generation_id == generation.id, CatalogEntry.kind == kind, CatalogEntry.name_hash == digest(name)
-        ))
+        entry = await session.scalar(
+            select(CatalogEntry).where(
+                CatalogEntry.generation_id == generation.id,
+                CatalogEntry.kind == kind,
+                CatalogEntry.name_hash == digest(name),
+            )
+        )
         if entry and entry.original_name != name:
             raise GatewayError("catalog_hash_collision", "Capability name hash collision")
         return entry
@@ -854,19 +1153,25 @@ class CatalogStore:
             return None
         name_hash = digest(gateway_name)
         async with self.db.session() as session:
-            statement = select(CatalogEntry, CatalogGeneration, CatalogServer).join(
-                CatalogGeneration, CatalogGeneration.id == CatalogEntry.generation_id
-            ).join(CatalogHead, CatalogHead.generation_id == CatalogGeneration.id).join(
-                CatalogServer, CatalogServer.id == CatalogGeneration.server_id
-            ).where(
-                CatalogServer.id.in_(allowed_ids), CatalogServer.mode != "disabled",
-                CatalogServer.revision == CatalogGeneration.revision,
-                CatalogGeneration.status == "ready", CatalogHead.status == "ready",
-                CatalogEntry.kind == kind,
-                or_(CatalogEntry.gateway_hash == name_hash, CatalogEntry.legacy_gateway_hash == name_hash),
+            statement = (
+                select(CatalogEntry, CatalogGeneration, CatalogServer)
+                .join(CatalogGeneration, CatalogGeneration.id == CatalogEntry.generation_id)
+                .join(CatalogHead, CatalogHead.generation_id == CatalogGeneration.id)
+                .join(CatalogServer, CatalogServer.id == CatalogGeneration.server_id)
+                .where(
+                    CatalogServer.id.in_(allowed_ids),
+                    CatalogServer.mode != "disabled",
+                    CatalogServer.revision == CatalogGeneration.revision,
+                    CatalogGeneration.status == "ready",
+                    CatalogHead.status == "ready",
+                    CatalogEntry.kind == kind,
+                    or_(
+                        CatalogEntry.gateway_hash == name_hash, CatalogEntry.legacy_gateway_hash == name_hash
+                    ),
+                )
             )
             matches = []
-            for entry, generation, projection in (await session.execute(statement)).all():
+            for entry, generation, _projection in (await session.execute(statement)).all():
                 try:
                     server = await self._validate_scope(session, generation_scope(generation))
                 except GatewayError:
@@ -879,11 +1184,15 @@ class CatalogStore:
                     continue
                 if gateway_name not in {entry.gateway_name, server.id + "__" + entry.original_name}:
                     raise GatewayError("catalog_hash_collision", "Gateway name hash collision")
-                if self.scope_resolver and await self.scope_resolver(session, server, expected_owner) != generation_scope(generation):
+                if self.scope_resolver and await self.scope_resolver(
+                    session, server, expected_owner
+                ) != generation_scope(generation):
                     continue
                 matches.append(tool_ref(entry))
             if len(matches) > 1:
-                raise GatewayError("catalog_route_conflict", "Gateway name resolves to multiple authorized tools")
+                raise GatewayError(
+                    "catalog_route_conflict", "Gateway name resolves to multiple authorized tools"
+                )
             return matches[0] if matches else None
 
     async def get_generation_scope(self, identity):
@@ -913,21 +1222,33 @@ class CatalogStore:
         """Project one accepted diagnostic; never turn a published generation into a failure."""
         async with self.db.locked() as session:
             generation = await session.get(CatalogGeneration, identity) if identity else None
-            if (not generation or generation_scope(generation) != scope
-                    or generation.status not in {"staging", "publishing", "failed"}):
+            if (
+                not generation
+                or generation_scope(generation) != scope
+                or generation.status not in {"staging", "publishing", "failed"}
+            ):
                 # Connection failures precede generation creation. Reuse one
                 # disposable diagnostic row without mutating the last good head.
-                generation = await session.scalar(select(CatalogGeneration).where(
-                    CatalogGeneration.scope_key == scope_key(scope),
-                    CatalogGeneration.status == "failed").order_by(
-                    CatalogGeneration.created_at.desc()).limit(1))
+                generation = await session.scalar(
+                    select(CatalogGeneration)
+                    .where(
+                        CatalogGeneration.scope_key == scope_key(scope), CatalogGeneration.status == "failed"
+                    )
+                    .order_by(CatalogGeneration.created_at.desc())
+                    .limit(1)
+                )
                 if generation is None:
                     if await session.get(CatalogServer, scope.server_id) is None:
                         return  # Authoritative health remains available without a projection.
                     generation = CatalogGeneration(
-                        scope_key=scope_key(scope), server_id=scope.server_id, owner=scope.owner,
-                        revision=scope.revision, credential_generation=scope.credential_generation,
-                        status="failed", details={})
+                        scope_key=scope_key(scope),
+                        server_id=scope.server_id,
+                        owner=scope.owner,
+                        revision=scope.revision,
+                        credential_generation=scope.credential_generation,
+                        status="failed",
+                        details={},
+                    )
                     session.add(generation)
             generation.status = "failed"
             generation.details = dict(generation.details or {}) | details
@@ -943,12 +1264,18 @@ class CatalogStore:
             generation.status = "failed"
             head = await session.get(CatalogHead, generation.scope_key)
             if head and head.refresh_id == identity:
-                previous = await session.get(CatalogGeneration, head.generation_id) if head.generation_id else None
+                previous = (
+                    await session.get(CatalogGeneration, head.generation_id) if head.generation_id else None
+                )
                 head.status = "ready" if previous and previous.status == "ready" else "error"
 
     async def rebind_renewed_credential(self, session, before, after):
         """Carry only this grant's last good contracts across renewal, never across accounts."""
-        if (before.server_id, before.owner, before.revision) != (after.server_id, after.owner, after.revision):
+        if (before.server_id, before.owner, before.revision) != (
+            after.server_id,
+            after.owner,
+            after.revision,
+        ):
             raise GatewayError("credential_changed", "Cannot transfer a catalog between credential owners")
         control = await self._control(session, before)
         if not control:
@@ -960,25 +1287,44 @@ class CatalogStore:
         control.receipt = receipt
         async with self.db.locked() as derived:
             head = await derived.get(CatalogHead, scope_key(before))
-            generation = await derived.get(CatalogGeneration, head.generation_id) if head and head.generation_id else None
-            if (head and head.status == "ready" and generation and generation.status == "ready"
-                    and generation_scope(generation) == before and generation.control_epoch == control.epoch):
+            generation = (
+                await derived.get(CatalogGeneration, head.generation_id)
+                if head and head.generation_id
+                else None
+            )
+            if (
+                head
+                and head.status == "ready"
+                and generation
+                and generation.status == "ready"
+                and generation_scope(generation) == before
+                and generation.control_epoch == control.epoch
+            ):
                 generation.credential_generation = after.credential_generation
         from .catalog_operations import current_operation
+
         operation = current_operation.get()
         if operation and operation.scope == before and operation.ticket:
-            operation.ticket.update(epoch=control.epoch, fence=control.refresh_fence,
-                                    success=control.success_sequence)
-
+            operation.ticket.update(
+                epoch=control.epoch, fence=control.refresh_fence, success=control.success_sequence
+            )
 
     async def detach_server(self, server_id):
         """Retire cache roots after authoritative deletion; never cascade a large index."""
         from .catalog_models import CatalogManifest
+
         async with self.db.locked() as session:
-            heads = (await session.scalars(select(CatalogHead).where(CatalogHead.server_id == server_id))).all()
+            heads = (
+                await session.scalars(select(CatalogHead).where(CatalogHead.server_id == server_id))
+            ).all()
             for head in heads:
                 head.generation_id, head.refresh_id, head.pending_id, head.status = None, None, None, "error"
-            for manifest in (await session.scalars(select(CatalogManifest).where(
-                    CatalogManifest.scope_key.in_([head.scope_key for head in heads]),
-                    CatalogManifest.current.is_(True)))).all():
+            for manifest in (
+                await session.scalars(
+                    select(CatalogManifest).where(
+                        CatalogManifest.scope_key.in_([head.scope_key for head in heads]),
+                        CatalogManifest.current.is_(True),
+                    )
+                )
+            ).all():
                 manifest.current, manifest.retire_after = False, now()

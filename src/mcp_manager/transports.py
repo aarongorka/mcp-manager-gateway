@@ -1,4 +1,5 @@
 """Transport plugins normalize wire data without flattening MCP content."""
+
 from __future__ import annotations
 
 import asyncio
@@ -6,10 +7,10 @@ import base64
 import copy
 import json
 import re
-import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from importlib.metadata import entry_points
+from typing import Any, cast
 from urllib.parse import quote, urlsplit
 
 import anyio
@@ -98,6 +99,7 @@ def substitute(value, args, *, url=False):
     if not isinstance(value, str):
         return value
     exact = re.fullmatch(r"\{([A-Za-z0-9_.-]+)\}", value)
+
     def lookup(key):
         current = args
         try:
@@ -106,11 +108,14 @@ def substitute(value, args, *, url=False):
         except (KeyError, TypeError, IndexError, ValueError) as exc:
             raise ValueError("Missing or invalid REST argument path: " + key) from exc
         return current
+
     if exact and not url:
         return copy.deepcopy(lookup(exact[1]))
+
     def replace(match):
         result = str(lookup(match[1]))
         return quote(result, safe="") if url else result
+
     return re.sub(r"\{([A-Za-z0-9_.-]+)\}", replace, value)
 
 
@@ -120,8 +125,9 @@ def auth_headers(config):
     headers.update({key: environment_value(name) for key, name in config.get("env_headers", {}).items()})
     auth = config.get("auth", {})
     if auth.get("type") == "bearer":
-        headers["Authorization"] = "Bearer " + (environment_value(auth["token_env"])
-                                                 if auth.get("token_env") else auth.get("token", ""))
+        headers["Authorization"] = "Bearer " + (
+            environment_value(auth["token_env"]) if auth.get("token_env") else auth.get("token", "")
+        )
     elif auth.get("type") == "basic":
         raw = (auth.get("username", "") + ":" + auth.get("password", "")).encode()
         headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
@@ -142,8 +148,9 @@ def validate_config(transport, config):
         raise TypeError("auth must be an object")
     for key in ("headers", "env", "env_headers"):
         value = config.get(key, {})
-        if not isinstance(value, dict) or any(not isinstance(k, str) or not isinstance(v, str)
-                                              for k, v in value.items()):
+        if not isinstance(value, dict) or any(
+            not isinstance(k, str) or not isinstance(v, str) for k, v in value.items()
+        ):
             raise ValueError(key + " must be a string-to-string object")
     if config.get("auth", {}).get("type", "none") not in {"none", "bearer", "basic", "api_key", "oauth"}:
         raise ValueError("Unsupported authentication type")
@@ -152,13 +159,22 @@ def validate_config(transport, config):
         from .oauth_config import validate_oauth
 
         validate_oauth(auth, transport)
-    auth_header = (auth.get("header", "X-API-Key") if auth.get("type") == "api_key" else
-                   "Authorization" if auth.get("type") in {"oauth", "basic", "bearer"} else None)
+    auth_header = (
+        auth.get("header", "X-API-Key")
+        if auth.get("type") == "api_key"
+        else "Authorization"
+        if auth.get("type") in {"oauth", "basic", "bearer"}
+        else None
+    )
     if auth_header:
-        if not isinstance(auth_header, str) or not re.fullmatch(r"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", auth_header):
+        if not isinstance(auth_header, str) or not re.fullmatch(
+            r"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", auth_header
+        ):
             raise ValueError("Authentication header name is invalid")
-        if any(key.lower() == auth_header.lower() for key in
-               list(config.get("headers", {})) + list(config.get("env_headers", {}))):
+        if any(
+            key.lower() == auth_header.lower()
+            for key in list(config.get("headers", {})) + list(config.get("env_headers", {}))
+        ):
             raise ValueError("Authentication header conflicts with custom headers; configure it in one place")
     if transport in PLUGINS:
         PLUGINS[transport].validate(config)
@@ -166,15 +182,20 @@ def validate_config(transport, config):
     if transport == "stdio":
         if not isinstance(config.get("command"), str) or not config["command"].strip():
             raise ValueError("stdio requires command")
-        if not isinstance(config.get("args", []), list) or any(not isinstance(x, str) for x in config.get("args", [])):
+        if not isinstance(config.get("args", []), list) or any(
+            not isinstance(x, str) for x in config.get("args", [])
+        ):
             raise ValueError("args must be an array")
     elif transport in ("streamable-http", "sse"):
         url = config.get("url", "")
         # Validate reference syntax here; the resolved URL is checked again at connect.
         if isinstance(url, str) and config.get("environment_expansion") == "claude":
             url = re.sub(r"^\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}", "https://environment.invalid", url)
-        elif isinstance(url, str) and config.get("environment_expansion") == "dsh" and re.fullmatch(
-                r"\$[A-Za-z_][A-Za-z0-9_]*", url):
+        elif (
+            isinstance(url, str)
+            and config.get("environment_expansion") == "dsh"
+            and re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", url)
+        ):
             url = "https://environment.invalid"
         check_url(url)
     elif transport == "rest":
@@ -195,16 +216,28 @@ def validate_config(transport, config):
             if not isinstance(request, dict) or not isinstance(tool.get("response", {}), dict):
                 raise TypeError("REST request and response must be objects")
             check_url(request.get("url", ""), template=True)
-            if request.get("method", "GET").upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+            if request.get("method", "GET").upper() not in (
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS",
+            ):
                 raise ValueError("Unsupported REST HTTP method")
             if "json" in request and "body" in request:
                 raise ValueError("Use json or body, not both")
     else:
         raise ValueError("Unsupported transport plugin")
     for key in ("enabled_tools", "disabled_tools", "env_vars"):
-        if key in config and (not isinstance(config[key], list) or any(
+        if key in config and (
+            not isinstance(config[key], list)
+            or any(
                 not isinstance(x, str) and not (key == "env_vars" and isinstance(x, dict))
-                for x in config[key])):
+                for x in config[key]
+            )
+        ):
             raise ValueError(key + " must be an array")
     for key in ("startup_timeout", "call_timeout", "stop_timeout", "queue_timeout"):
         if key in config and (not isinstance(config[key], (int, float)) or config[key] <= 0):
@@ -264,9 +297,19 @@ class DiscoveryBudget:
     decoded_bytes: int = 0
 
     def __post_init__(self):
-        if any(type(value) is not int or value < 1 for value in (
-            self.max_entries, self.max_pages, self.max_decoded_bytes, self.max_message_bytes, self.batch_size
-        )) or self.batch_size > 250:
+        if (
+            any(
+                type(value) is not int or value < 1
+                for value in (
+                    self.max_entries,
+                    self.max_pages,
+                    self.max_decoded_bytes,
+                    self.max_message_bytes,
+                    self.batch_size,
+                )
+            )
+            or self.batch_size > 250
+        ):
             raise ValueError("Discovery budgets must be positive integers; batch_size must not exceed 250")
 
     @classmethod
@@ -288,16 +331,22 @@ class DiscoveryBudget:
 
     async def consume_bytes(self, result):
         """Count message and total bytes without charging a capability-list page."""
+
         def measure():
             size = 0
             for piece in json.JSONEncoder(ensure_ascii=False, allow_nan=False).iterencode(result):
                 size += len(piece.encode("utf-8"))
                 if size > self.max_message_bytes:
-                    raise GatewayError("discovery_budget_exceeded", "Capability page exceeded its message byte budget")
+                    raise GatewayError(
+                        "discovery_budget_exceeded", "Capability page exceeded its message byte budget"
+                    )
             return size
+
         self.decoded_bytes += await asyncio.to_thread(measure)
         if self.decoded_bytes > self.max_decoded_bytes:
-            raise GatewayError("discovery_budget_exceeded", "Capability discovery exceeded its decoded byte budget")
+            raise GatewayError(
+                "discovery_budget_exceeded", "Capability discovery exceeded its decoded byte budget"
+            )
 
 
 async def iter_capabilities(connection, *, budget):
@@ -310,12 +359,17 @@ async def iter_capabilities(connection, *, budget):
         return
     # Legacy transport plugins remain compatible; streaming plugins should expose iter_capabilities.
     result = await connection.discover()
-    await budget.consume(result, sum(len(result.get(kind, [])) for kind in ("tools", "resources", "prompts", "templates")))
+    await budget.consume(
+        result, sum(len(result.get(kind, [])) for kind in ("tools", "resources", "prompts", "templates"))
+    )
     for kind in ("tools", "resources", "prompts", "templates"):
         entries = result.get(kind, [])
         for offset in range(0, len(entries), budget.batch_size):
-            yield kind, entries[offset:offset + budget.batch_size]
-    yield "_metadata", [{key: result.get(key) for key in ("serverInfo", "protocolVersion", "capability_errors")}]
+            yield kind, entries[offset : offset + budget.batch_size]
+    yield (
+        "_metadata",
+        [{key: result.get(key) for key in ("serverInfo", "protocolVersion", "capability_errors")}],
+    )
 
 
 async def ingest_capabilities(connection, store, scope, *, budget, authorize=None):
@@ -344,6 +398,8 @@ async def ingest_capabilities(connection, store, scope, *, budget, authorize=Non
 
 
 class CapabilityConnection:
+    config: Any
+
     async def ingest_catalog(self, store, scope, authorize=None):
         return await ingest_capabilities(
             self, store, scope, budget=DiscoveryBudget.from_config(self.config), authorize=authorize
@@ -366,34 +422,53 @@ class RestConnection(CapabilityConnection):
     async def _probe(self):
         headers = auth_headers(self.config)
         health = self.config.get("healthcheck_url")
-        targets = [(health, headers)] if health else [
-            (tool["request"]["url"], headers | {
-                key: str(value) for key, value in tool["request"].get("headers", {}).items()
-                if "{" not in str(value)})
-            for tool in self.config.get("tools", []) if tool_allowed(self.config, tool["name"])]
+        targets = (
+            [(health, headers)]
+            if health
+            else [
+                (
+                    tool["request"]["url"],
+                    headers
+                    | {
+                        key: str(value)
+                        for key, value in tool["request"].get("headers", {}).items()
+                        if "{" not in str(value)
+                    },
+                )
+                for tool in self.config.get("tools", [])
+                if tool_allowed(self.config, tool["name"])
+            ]
+        )
         seen, unique = set(), []
         for url, request_headers in targets:
             if "{" in url:
-                raise GatewayError("healthcheck_required", "REST routes with URL parameters require a fixed healthcheck_url")
+                raise GatewayError(
+                    "healthcheck_required", "REST routes with URL parameters require a fixed healthcheck_url"
+                )
             key = (url, tuple(sorted(request_headers.items())))
             if key not in seen:
                 seen.add(key)
                 unique.append((url, request_headers))
         if not health and len(unique) > 64:
-            raise GatewayError("healthcheck_required", "More than 64 REST routes require a fixed healthcheck_url")
+            raise GatewayError(
+                "healthcheck_required", "More than 64 REST routes require a fixed healthcheck_url"
+            )
         method = "GET" if health else "HEAD"
+
         async def probe(target):
             url, request_headers = target
             try:
                 async with self.client.stream(method, url, headers=request_headers) as response:
                     status = response.status_code
             except httpx.RequestError as exc:
-                raise GatewayError("connection_error",
-                    f"REST {method} connection failed ({type(exc).__name__}): {exc}") from exc
+                raise GatewayError(
+                    "connection_error", f"REST {method} connection failed ({type(exc).__name__}): {exc}"
+                ) from exc
             if not (200 <= status < 300 or (not health and status == 405)):
                 raise GatewayError("healthcheck_failed", f"REST {method} probe returned HTTP {status}")
+
         for offset in range(0, len(unique), 4):
-            tasks = [asyncio.create_task(probe(target)) for target in unique[offset:offset + 4]]
+            tasks = [asyncio.create_task(probe(target)) for target in unique[offset : offset + 4]]
             try:
                 await asyncio.gather(*tasks)
             except BaseException:
@@ -408,9 +483,14 @@ class RestConnection(CapabilityConnection):
         for tool in self.config.get("tools", []):
             if not tool_allowed(self.config, tool["name"]):
                 continue
-            page.append({key: value for key, value in tool.items() if key in (
-                "name", "description", "inputSchema", "outputSchema", "annotations", "title")}
-                | {"inputSchema": tool.get("inputSchema", {"type": "object"})})
+            page.append(
+                {
+                    key: value
+                    for key, value in tool.items()
+                    if key in ("name", "description", "inputSchema", "outputSchema", "annotations", "title")
+                }
+                | {"inputSchema": tool.get("inputSchema", {"type": "object"})}
+            )
             if len(page) == budget.batch_size:
                 await budget.consume({"tools": page}, len(page))
                 yield "tools", page
@@ -440,9 +520,13 @@ class RestConnection(CapabilityConnection):
         url = substitute(req["url"], arguments, url=True)
         if check_url(url).netloc != original.netloc:
             raise ValueError("REST request cannot change configured host")
-        headers = auth_headers(self.config) | substitute(req.get("headers", {}), arguments)
-        kwargs = {"headers": {k: str(v) for k, v in headers.items()},
-                  "params": substitute(req.get("query", {}), arguments)}
+        headers = auth_headers(self.config) | cast(
+            dict[str, Any], substitute(req.get("headers", {}), arguments)
+        )
+        kwargs = {
+            "headers": {k: str(v) for k, v in headers.items()},
+            "params": substitute(req.get("query", {}), arguments),
+        }
         if "json" in req:
             kwargs["json"] = substitute(req["json"], arguments)
         if "body" in req:
@@ -450,7 +534,9 @@ class RestConnection(CapabilityConnection):
             kwargs["content"] = body if isinstance(body, (str, bytes)) else json.dumps(body)
         options = tool.get("response", {})
         kind = options.get("type", "json")
-        raw_budget = MAX_TOOL_RESPONSE_BYTES * 3 // 4 if kind in ("image", "audio") else MAX_TOOL_RESPONSE_BYTES
+        raw_budget = (
+            MAX_TOOL_RESPONSE_BYTES * 3 // 4 if kind in ("image", "audio") else MAX_TOOL_RESPONSE_BYTES
+        )
         async with self.client.stream(
             req.get("method", "GET"),
             url,
@@ -466,11 +552,13 @@ class RestConnection(CapabilityConnection):
         is_error = not 200 <= status_code < 300
         if kind in ("image", "audio"):
             return {
-                "content": [{
-                    "type": kind,
-                    "data": base64.b64encode(raw).decode(),
-                    "mimeType": content_type,
-                }],
+                "content": [
+                    {
+                        "type": kind,
+                        "data": base64.b64encode(raw).decode(),
+                        "mimeType": content_type,
+                    }
+                ],
                 "isError": is_error,
             }
         text_value = raw.decode(encoding, errors="replace")
@@ -528,7 +616,9 @@ class SdkConnection(CapabilityConnection):
             if not cursor:
                 return
             if not isinstance(cursor, str) or len(cursor) > 2048 or cursor in seen:
-                raise GatewayError("invalid_pagination", "Downstream returned an invalid or repeated capability cursor")
+                raise GatewayError(
+                    "invalid_pagination", "Downstream returned an invalid or repeated capability cursor"
+                )
             seen.add(cursor)
 
     async def _list(self, method, key):
@@ -543,8 +633,12 @@ class SdkConnection(CapabilityConnection):
         if "tools" in caps:
             probes.append(("tools", "list_tools", "tools"))
         if "resources" in caps:
-            probes.extend((("resources", "list_resources", "resources"),
-                           ("templates", "list_resource_templates", "resourceTemplates")))
+            probes.extend(
+                (
+                    ("resources", "list_resources", "resources"),
+                    ("templates", "list_resource_templates", "resourceTemplates"),
+                )
+            )
         if "prompts" in caps:
             probes.append(("prompts", "list_prompts", "prompts"))
         if not probes:
@@ -556,7 +650,7 @@ class SdkConnection(CapabilityConnection):
                     if capability == "tools":
                         entries = [tool for tool in entries if self.tool_allowed(tool["name"])]
                     for offset in range(0, len(entries), budget.batch_size):
-                        yield capability, entries[offset:offset + budget.batch_size]
+                        yield capability, entries[offset : offset + budget.batch_size]
                 succeeded += 1
             except GatewayError as exc:
                 from .runtime import oauth_http_401
@@ -564,7 +658,11 @@ class SdkConnection(CapabilityConnection):
                 if oauth_http_401(exc) or exc.code == "discovery_budget_exceeded":
                     raise
                 from .diagnostics import safe_diagnostic_error
-                error = {"capability": capability, "error": safe_diagnostic_error(exc, config=self.config)["message"]}
+
+                error = {
+                    "capability": capability,
+                    "error": safe_diagnostic_error(exc, config=self.config)["message"],
+                }
                 errors.append(error)
                 yield "_error", [error]
             except Exception as exc:  # One unsupported capability does not hide the others.
@@ -573,16 +671,26 @@ class SdkConnection(CapabilityConnection):
                 if oauth_http_401(exc):
                     raise
                 from .diagnostics import safe_diagnostic_error
-                error = {"capability": capability, "error": safe_diagnostic_error(exc, config=self.config)["message"]}
+
+                error = {
+                    "capability": capability,
+                    "error": safe_diagnostic_error(exc, config=self.config)["message"],
+                }
                 errors.append(error)
                 yield "_error", [error]
         if not succeeded:
             summary = "; ".join(item["capability"] + ": " + item["error"] for item in errors)
             raise GatewayError("discovery_failed", "All declared MCP capabilities failed: " + summary)
-        yield "_metadata", [{
-            "capability_errors": errors, "serverInfo": wire(self.client.server_info) if self.client.server_info else {},
-            "protocolVersion": self.client.protocol_version,
-        }]
+        yield (
+            "_metadata",
+            [
+                {
+                    "capability_errors": errors,
+                    "serverInfo": wire(self.client.server_info) if self.client.server_info else {},
+                    "protocolVersion": self.client.protocol_version,
+                }
+            ],
+        )
 
     async def discover(self):
         result = dict.fromkeys(("tools", "resources", "prompts", "templates"))
@@ -618,20 +726,27 @@ async def connect(spec: ServerSpec):
             yield PluginConnection(connection, config)
         return
     if spec.transport == "rest":
-        async with get_outbound_client(timeout=float(config.get("call_timeout", 60)),
-                                     verify=config.get("verify_tls", True),
-                                     follow_redirects=False, trust_env=False,
-                                     proxy=config.get("proxy")) as http:
+        async with get_outbound_client(
+            timeout=float(config.get("call_timeout", 60)),
+            verify=config.get("verify_tls", True),
+            follow_redirects=False,
+            trust_env=False,
+            proxy=config.get("proxy"),
+        ) as http:
             yield RestConnection(config, http)
         return
     timeout = float(config.get("startup_timeout", 30))
     if spec.transport == "stdio":
-        source = StdioServerParameters(command=config["command"], args=config.get("args", []),
-                                       env=stdio_environment(config.get("env", {})), cwd=config.get("cwd"),
-                                       encoding=config.get("encoding", "utf-8"))
-        if sys.platform != "win32":
-            from .posix_transport import posix_stdio
-            source = posix_stdio(source, max_message_bytes=DiscoveryBudget.from_config(config).max_message_bytes)
+        source = StdioServerParameters(
+            command=config["command"],
+            args=config.get("args", []),
+            env=stdio_environment(config.get("env", {})),
+            cwd=config.get("cwd"),
+            encoding=config.get("encoding", "utf-8"),
+        )
+        from .posix_transport import posix_stdio
+
+        source = posix_stdio(source, max_message_bytes=DiscoveryBudget.from_config(config).max_message_bytes)
         client = Client(source, read_timeout_seconds=float(config.get("call_timeout", 60)), cache=None)
         # The timeout scope encloses the SDK's scopes; disable its deadline once ready.
         with anyio.fail_after(timeout) as startup:
@@ -643,28 +758,53 @@ async def connect(spec: ServerSpec):
 
         async def oauth_response(response):
             if response.status_code == 401:
-                error = GatewayError("auth_required", "授权已失效，请重新授权；本次不会自动重放调用")
+                error = GatewayError(
+                    "auth_required",
+                    "Authorisation has expired. Please reauthorise; this call will not be replayed automatically",
+                )
                 error.oauth_http_401 = True
                 if not oauth_failure.done():
                     oauth_failure.set_result(error)
                 raise error
+
         from .tool_headers import mirror_tool_headers
 
-        hooks = {"request": [mirror_tool_headers]}
+        hooks: dict[str, list[Any]] = {"request": [mirror_tool_headers]}
         if config.get("auth", {}).get("type") == "oauth":
             hooks["response"] = [oauth_response]
-        async with get_outbound_client(module=httpx2, headers=auth_headers(config), event_hooks=hooks,
-                                      timeout=float(config.get("call_timeout", 60)),
-                                      verify=config.get("verify_tls", True),
-                                      follow_redirects=False, trust_env=False) as http:
+        async with get_outbound_client(
+            module=httpx2,
+            headers=auth_headers(config),
+            event_hooks=hooks,
+            timeout=float(config.get("call_timeout", 60)),
+            verify=config.get("verify_tls", True),
+            follow_redirects=False,
+            trust_env=False,
+        ) as http:
+
             def sse_http_factory(headers=None, timeout=None, auth=None):
-                return get_outbound_client(module=httpx2, headers=headers, timeout=timeout, auth=auth, event_hooks=hooks,
-                    verify=config.get("verify_tls", True), follow_redirects=False, trust_env=False)
-            source = (sse_client(config["url"], headers=auth_headers(config),
-                                 timeout=timeout, sse_read_timeout=float(config.get("call_timeout", 60)),
-                                 httpx_client_factory=sse_http_factory)
-                      if spec.transport == "sse" else
-                      streamable_http_client(config["url"], http_client=http))
+                return get_outbound_client(
+                    module=httpx2,
+                    headers=headers,
+                    timeout=timeout,
+                    auth=auth,
+                    event_hooks=hooks,
+                    verify=config.get("verify_tls", True),
+                    follow_redirects=False,
+                    trust_env=False,
+                )
+
+            source = (
+                sse_client(
+                    config["url"],
+                    headers=auth_headers(config),
+                    timeout=timeout,
+                    sse_read_timeout=float(config.get("call_timeout", 60)),
+                    httpx_client_factory=sse_http_factory,
+                )
+                if spec.transport == "sse"
+                else streamable_http_client(config["url"], http_client=http)
+            )
             client = Client(source, read_timeout_seconds=float(config.get("call_timeout", 60)), cache=None)
             try:
                 with anyio.fail_after(timeout) as startup:

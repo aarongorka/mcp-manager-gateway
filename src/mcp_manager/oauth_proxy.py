@@ -1,4 +1,5 @@
 """Retain the TLS name while HTTP CONNECT uses an already validated OAuth IP."""
+
 import httpx
 
 
@@ -40,8 +41,9 @@ class PinnedProxyTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request):
         # Otherwise HTTPS proxy TLS would incorrectly use the target hostname.
         extensions = {key: value for key, value in request.extensions.items() if key != "sni_hostname"}
-        forwarded = httpx.Request(request.method, request.url, headers=request.headers,
-                                  stream=request.stream, extensions=extensions)
+        forwarded = httpx.Request(
+            request.method, request.url, headers=request.headers, stream=request.stream, extensions=extensions
+        )
         return await self.inner.handle_async_request(forwarded)
 
     async def aclose(self):

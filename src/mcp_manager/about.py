@@ -1,4 +1,5 @@
 """Public project metadata, shared by MCP servers, CLI and console."""
+
 import tomllib
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
@@ -9,6 +10,7 @@ SOURCE_PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 
 
 def load_project_identity(pyproject_path=None):
+    path = SOURCE_PYPROJECT
     try:
         path = Path(pyproject_path) if pyproject_path is not None else SOURCE_PYPROJECT
         source_exists = path.is_file()
