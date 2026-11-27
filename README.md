@@ -12,7 +12,7 @@ MCP servers are useful, but a large MCP configuration creates a new set of probl
 
 MCP Manager Gateway, or **MMG**, puts those servers behind one gateway. An agent sees a small discovery surface, searches for the capability it needs, reads the exact schema, and calls the selected tool. Catalog operations do not start downstream services; a `lazy` server starts on its first real call.
 
-~~~text
+```text
 Agent / IDE
     │ configure MMG once
     ▼
@@ -26,7 +26,7 @@ MCP Manager Gateway
             ├── Database MCP
             ├── Browser MCP
             └── other stdio / HTTP / SSE / REST services
-~~~
+```
 
 ## Why MMG
 
@@ -40,10 +40,10 @@ MCP Manager Gateway
 
 ## Install and start
 
-~~~console
-uv tool install mcp-manager-gateway
-mmg
-~~~
+```console
+$ uv tool install mcp-manager-gateway
+$ mmg
+```
 
 
 ## Connect an agent
@@ -52,14 +52,14 @@ Create an access token in the Web console. The profile page generates copy-ready
 
 The Streamable HTTP endpoint is:
 
-~~~text
+```text
 http://127.0.0.1:8765/mcp
 Authorization: Bearer mcpm_YOUR_TOKEN
-~~~
+```
 
 For clients that cannot connect to a remote HTTP MCP, use the stdio bridge:
 
-~~~json
+```json
 {
   "mcpServers": {
     "mcp-manager": {
@@ -71,7 +71,7 @@ For clients that cannot connect to a remote HTTP MCP, use the stdio bridge:
     }
   }
 }
-~~~
+```
 
 The bridge only connects the client to MMG. Downstream MCP processes still belong to the gateway and follow its lifecycle rules. See [Connect clients](https://github.com/eraycc/mcp-manager-gateway/blob/master/wiki/guides/connect-clients.md).
 
